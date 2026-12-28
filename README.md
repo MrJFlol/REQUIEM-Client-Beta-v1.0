@@ -196,11 +196,11 @@ Read [`docs/PLUGINS.md`](docs/PLUGINS.md) for the complete lifecycle, callback l
 
 The newest build is always on the **[Releases](https://github.com/MrJFlol/REQUIEM-Client-Beta-v1.0-/releases/latest)** page — this repository keeps only the latest build.
 
-**Build 47 — Launcher 2.0.38**
+**Build 48 — Launcher 2.0.39**
 
-- **Launcher crash fixed for real:** the self-guard woke up right after a Windows file dialog closed and killed the launcher while the shell extension DLL (MEGAsync, OneDrive, 7-Zip, TortoiseGit...) was not yet allowed. **Select Folder** and **Cancel** both crashed. The guard now stays paused until those modules are allowed.
-- **64-bit engine fixes (from the RME report):** occluders enabled on PC, light-grid crash near the Crazy Place (Origins), effect lighting read as 16-bit indices, free-camera fog and detail, collision brush contents copied as bits, faster map loads with `r_vsync 1`, and the `T6.LegacyMenu` alias for older menu mods.
-- **From build 46:** softer launcher music that always starts at **25%**, COD TV no longer shows `map_vote_set_votes_and_maps is not transcribed yet`, and the Requiem SDK plugin host.
+- **64-bit engine fixes (Multiplayer and Zombies):** the engine now reads the right types in AI secondary-target threat, party/team assignment sizes and rankings, league and party skill math, flame-damage timings, minigun turret spin, broad-phase sort values, the shared bad-place angle and the DObj radius used by entity link, sight traces and the killcam/demo view.
+- **Plugin host wording:** the compatibility SDK is named "other client SDK v1 compatibility" (same ABI); the README, SDK and plugin-host source no longer name other clients.
+- **From build 47:** launcher crash when picking the game folder fixed for real, and the 64-bit engine fixes from the RME report (occluders, Crazy Place light grid, effect lighting, noclip fog/detail, T6.LegacyMenu).
 
 ---
 
