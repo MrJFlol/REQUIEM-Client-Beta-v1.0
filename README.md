@@ -196,12 +196,11 @@ Read [`docs/PLUGINS.md`](docs/PLUGINS.md) for the complete lifecycle, callback l
 
 The newest build is always on the **[Releases](https://github.com/MrJFlol/REQUIEM-Client-Beta-v1.0-/releases/latest)** page — this repository keeps only the latest build.
 
-**Build 46 — Launcher 2.0.37**
+**Build 47 — Launcher 2.0.38**
 
-- **Launcher crash fixed:** choosing the game folder (or any file/folder dialog) no longer kills the launcher when Windows loads shell extensions such as MEGAsync or OneDrive.
-- **Music volume fixed:** softer perceived-volume curve and the track always starts at **25%** (or lower if you saved a lower value).
-- **COD TV fixed:** no more `map_vote_set_votes_and_maps is not transcribed yet` after opening matchmaking, going back and opening COD TV.
-- **Requiem SDK:** plugin system verified in game with both the native and the Plutonium-compat examples.
+- **Launcher crash fixed for real:** the self-guard woke up right after a Windows file dialog closed and killed the launcher while the shell extension DLL (MEGAsync, OneDrive, 7-Zip, TortoiseGit...) was not yet allowed. **Select Folder** and **Cancel** both crashed. The guard now stays paused until those modules are allowed.
+- **64-bit engine fixes (from the RME report):** occluders enabled on PC, light-grid crash near the Crazy Place (Origins), effect lighting read as 16-bit indices, free-camera fog and detail, collision brush contents copied as bits, faster map loads with `r_vsync 1`, and the `T6.LegacyMenu` alias for older menu mods.
+- **From build 46:** softer launcher music that always starts at **25%**, COD TV no longer shows `map_vote_set_votes_and_maps is not transcribed yet`, and the Requiem SDK plugin host.
 
 ---
 
