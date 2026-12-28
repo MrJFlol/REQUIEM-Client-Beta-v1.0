@@ -42,7 +42,7 @@ Grab the newest installer from **[Releases → Latest](https://github.com/MrJFlo
 | --- | --- |
 | **`RequiemSetup.exe`** | Recommended. One-click installer for Windows 10/11 x64. Installs to `%LOCALAPPDATA%\Requiem\t6` — no admin rights needed. Creates Desktop and Start Menu shortcuts. |
 | **`RequiemSetup.msi`** | Windows Installer package with the same content, for people who prefer MSI / managed deployment. |
-| **`RequiemSDK-Example-x64.zip`** | Optional. Prebuilt x64 example plugins (`requiem_example.dll`, `plutonium_example.dll`) plus the headers. Drop the DLL in `storage\t6\plugins` and start a local match. |
+| **`RequiemSDK-Example-x64.zip`** | Optional. Prebuilt x64 example plugins (`requiem_example.dll`, `otherclients_example.dll`) plus the headers. Drop the DLL in `storage\t6\plugins` and start a local match. |
 
 **After installing**
 
@@ -112,7 +112,7 @@ The launcher checks for updates on every start and can update itself in place (d
 
 ### 🔌 Plugins — Requiem SDK
 - Native x64 plugin host with **Requiem SDK v1**.
-- **Plutonium SDK v1** compatibility: the same host loads both ABIs.
+- **Other clients SDK v1** compatibility: the same host loads both ABIs.
 - Logging, GSC functions/methods, client commands, scheduler and 9 callbacks.
 - Plugins run **only on your own local matches** — never in matchmaking, never on remote servers.
 
@@ -131,8 +131,8 @@ Requiem ships a real plugin host. A plugin is a Windows **x64 DLL** placed in `s
 | Path | Contents |
 | --- | --- |
 | [`sdk/requiem-sdk/include/requiem_sdk.hpp`](sdk/requiem-sdk/include/requiem_sdk.hpp) | Main SDK (`requiem::sdk`) |
-| [`sdk/plutonium-sdk/plutonium_sdk.hpp`](sdk/plutonium-sdk/plutonium_sdk.hpp) | Plutonium SDK v1 compatibility header (`plutonium::sdk`) |
-| [`sdk/examples/`](sdk/examples) | Native and Plutonium-compat example plugins with build scripts |
+| [`sdk/otherclients-sdk/otherclients_sdk.hpp`](sdk/otherclients-sdk/otherclients_sdk.hpp) | Other clients v1 SDK compatibility header (`otherclients::sdk`) |
+| [`sdk/examples/`](sdk/examples) | Native and other-clients-compat example plugins with build scripts |
 | [`sdk/README.md`](sdk/README.md) | Modder quick start: contract, interfaces, folder, build |
 | [`docs/PLUGINS.md`](docs/PLUGINS.md) | Full plugin-system guide: lifecycle, hooks, identity, security |
 | [`source/plugin-host/`](source/plugin-host) | Plugin host implementation used by the client (reference source) |
@@ -215,10 +215,10 @@ The newest build is always on the **[Releases](https://github.com/MrJFlol/REQUIE
 ├── sdk/
 │   ├── README.md                 modder quick start
 │   ├── requiem-sdk/include/      requiem_sdk.hpp
-│   ├── plutonium-sdk/            plutonium_sdk.hpp (v1 ABI compatibility)
+│   ├── otherclients-sdk/         otherclients_sdk.hpp (v1 ABI compatibility)
 │   └── examples/
 │       ├── requiem_example/      native Requiem SDK example + build.bat
-│       └── plutonium_compat_example/  Plutonium SDK v1 style example + build.bat
+│       └── otherclients_compat_example/  other clients v1 SDK style example + build.bat
 ├── docs/
 │   └── PLUGINS.md                plugin system guide (lifecycle, hooks, security)
 └── source/
@@ -237,10 +237,10 @@ cd sdk\examples\requiem_example
 build.bat
 :: -> requiem_example.dll
 
-:: Plutonium SDK v1 style plugin (same host, compatibility ABI)
-cd ..\plutonium_compat_example
+:: Other clients v1 SDK style plugin (same host, compatibility ABI)
+cd ..\otherclients_compat_example
 build.bat
-:: -> plutonium_example.dll
+:: -> otherclients_example.dll
 ```
 
 Install: copy the DLL into `%LOCALAPPDATA%\Requiem\t6\storage\t6\plugins\`. See [`sdk/examples`](sdk/examples) for both examples and [`docs/PLUGINS.md`](docs/PLUGINS.md) for every interface.

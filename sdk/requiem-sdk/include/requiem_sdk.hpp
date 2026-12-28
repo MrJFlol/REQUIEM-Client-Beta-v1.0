@@ -11,8 +11,8 @@
 //
 // The host calls plugin_name(), is_game_supported(game::t6), on_startup() and,
 // at process shutdown, on_shutdown(). The v1 interface prefix is also binary
-// compatible with Plutonium SDK v1 (see sdk/plutonium-sdk), so one host loads
-// both; requiem_sdk_version marks a native Requiem plugin.
+// compatible with the v1 SDK of other clients (see sdk/otherclients-sdk), so one
+// host loads both; requiem_sdk_version marks a native Requiem plugin.
 // ============================================================================
 
 #ifndef REQUIEM_SDK

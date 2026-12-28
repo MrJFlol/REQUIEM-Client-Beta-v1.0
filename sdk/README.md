@@ -2,7 +2,7 @@
 
 The **Requiem SDK** is the native plugin API of the Requiem client (Windows x64). A plugin is a DLL that the host loads at the start of a local listen server and that can log, schedule work, register GSC functions/methods and client commands, and subscribe to game callbacks.
 
-The **Plutonium SDK v1** API is supported through the same host: a plugin source written for Plutonium SDK v1 compiles unchanged with [`sdk/plutonium-sdk/plutonium_sdk.hpp`](plutonium-sdk/plutonium_sdk.hpp) and is loaded through a compatible v1 ABI.
+Plugins written for the v1 SDK API of **other clients** are supported through the same host: the same plugin source compiles unchanged with [`sdk/otherclients-sdk/otherclients_sdk.hpp`](otherclients-sdk/otherclients_sdk.hpp) and is loaded through a compatible v1 ABI.
 
 > Full system guide (lifecycle, hooks, join identity, security): [`docs/PLUGINS.md`](../docs/PLUGINS.md).
 
@@ -11,9 +11,9 @@ The **Plutonium SDK v1** API is supported through the same host: a plugin source
 | Path | Purpose |
 | --- | --- |
 | `sdk/requiem-sdk/include/requiem_sdk.hpp` | Main SDK — `requiem::sdk` |
-| `sdk/plutonium-sdk/plutonium_sdk.hpp` | Plutonium SDK v1 compatibility header — `plutonium::sdk` |
+| `sdk/otherclients-sdk/otherclients_sdk.hpp` | Other clients v1 SDK compatibility header — `otherclients::sdk` |
 | `sdk/examples/requiem_example/` | Native example (all interfaces) + `build.bat` |
-| `sdk/examples/plutonium_compat_example/` | Example written in Plutonium SDK v1 style + `build.bat` |
+| `sdk/examples/otherclients_compat_example/` | Example written in the v1 SDK style of other clients + `build.bat` |
 | `docs/PLUGINS.md` | Plugin system guide |
 | `source/plugin-host/` | Plugin host implementation used by the client |
 
@@ -38,18 +38,18 @@ REQUIEM_API std::uint32_t requiem_sdk_version() { return REQUIEM_SDK_VERSION; } 
 REQUIEM_API requiem::sdk::plugin* on_initialize() { /* return your plugin */ }
 ```
 
-### Plutonium SDK v1 compatibility plugin
+### Other clients v1 SDK compatibility plugin
 
 ```cpp
-#include <plutonium_sdk.hpp>
+#include <otherclients_sdk.hpp>
 
-PLUTONIUM_API plutonium::sdk::plugin* on_initialize() { /* return your plugin */ }
+OTHERCLIENTS_API otherclients::sdk::plugin* on_initialize() { /* return your plugin */ }
 ```
 
 The host decides by export:
 
 - **`requiem_sdk_version` present** → native Requiem plugin. The value must be `1`; anything else is skipped.
-- **no `requiem_sdk_version` export** → treated as a Plutonium SDK v1 plugin. Only `on_initialize` is required.
+- **no `requiem_sdk_version` export** → treated as a v1 compatibility plugin from other clients. Only `on_initialize` is required.
 
 For both kinds the host calls:
 
@@ -72,7 +72,7 @@ After `on_startup`, the host fires `on_dvar_init` and `on_after_dvar_init` for t
 | `scheduler` | `once(cb, thread)`, `delay(cb, ms, thread)`, `every(cb, ms, thread)`, `on_frame(cb, thread)` | Threads: `scheduler::thread::main` (client frame) and `scheduler::thread::game` (`G_RunFrame`). `every` reschedules while the callback returns `scheduler::reschedule`. |
 | `callbacks` | `on_dvar_init`, `on_after_dvar_init`, `on_game_init(int levelTime, int restart)`, `on_game_shutdown(int freeScripts)`, `on_player_pre_connect(uint)`, `on_player_connect(uint)`, `on_player_disconnect(uint)`, `on_scripts_load`, `on_scripts_execute` | All callbacks are `__cdecl`. |
 
-The interface layout is exactly the v1 prefix shared with Plutonium SDK v1; `plugin_author()` is appended **after** it in the native Requiem header.
+The interface layout is exactly the v1 prefix shared with the v1 SDK of other clients; `plugin_author()` is appended **after** it in the native Requiem header.
 
 ## Limits
 
@@ -116,17 +116,17 @@ From the repository root:
 clang-cl /LD /O2 /std:c++17 /I sdk\requiem-sdk\include ^
     sdk\examples\requiem_example\dllmain.cpp /Fe:requiem_example.dll
 
-clang-cl /LD /O2 /std:c++17 /I sdk\plutonium-sdk ^
-    sdk\examples\plutonium_compat_example\dllmain.cpp /Fe:plutonium_example.dll
+clang-cl /LD /O2 /std:c++17 /I sdk\otherclients-sdk ^
+    sdk\examples\otherclients_compat_example\dllmain.cpp /Fe:otherclients_example.dll
 ```
 
-Or simply run `sdk\examples\requiem_example\build.bat` and `sdk\examples\plutonium_compat_example\build.bat`.
+Or simply run `sdk\examples\requiem_example\build.bat` and `sdk\examples\otherclients_compat_example\build.bat`.
 
 Copy the DLLs to `%LOCALAPPDATA%\Requiem\t6\storage\t6\plugins\`, start a local match, and check the console/log:
 
 ```
 [plugins] loading from ...\plugins (2 DLL(s) found)
-[plugins] plutonium_example.dll: Plutonium SDK v1 Compat Example (Plutonium SDK v1 compatibility)
+[plugins] otherclients_example.dll: Other Clients SDK v1 Compat Example (other client SDK v1 compatibility)
 [plugins] Plugin Startup Called
 [plugins] requiem_example.dll: Requiem SDK Example (Requiem SDK v1)
 [plugins] Requiem SDK Example startup
@@ -141,4 +141,4 @@ Copy the DLLs to `%LOCALAPPDATA%\Requiem\t6\storage\t6\plugins\`, start a local 
 - Keep `on_startup`/`on_shutdown` fast; schedule heavy work through the scheduler.
 - Return `scheduler::reschedule` from `every` callbacks to keep repeating; return `remove` to stop.
 - Plugins are native code with the same privileges as the game. Only install DLLs from sources you trust.
-- x86 DLLs (older Plutonium builds) cannot load into the x64 client — rebuild them as x64.
+- x86 DLLs (older builds of other clients) cannot load into the x64 client — rebuild them as x64.

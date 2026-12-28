@@ -5,7 +5,7 @@ This guide describes how the Requiem client (`blackops2_client.exe` and `blackop
 ## 1. Summary
 
 - **Requiem SDK v1 is the primary API** (`requiem::sdk`, header [`sdk/requiem-sdk/include/requiem_sdk.hpp`](../sdk/requiem-sdk/include/requiem_sdk.hpp)). A native plugin exports `requiem_sdk_version() == 1` and `on_initialize()`.
-- **Plutonium SDK v1 is ABI/source compatibility** (`plutonium::sdk`, header [`sdk/plutonium-sdk/plutonium_sdk.hpp`](../sdk/plutonium-sdk/plutonium_sdk.hpp)). No `requiem_sdk_version` export → the plugin is loaded as a Plutonium-compatible plugin. x86 Plutonium DLLs do not load in the x64 process; rebuild as x64.
+- **Other clients v1 SDK is ABI/source compatibility** (`otherclients::sdk`, header [`sdk/otherclients-sdk/otherclients_sdk.hpp`](../sdk/otherclients-sdk/otherclients_sdk.hpp)). No `requiem_sdk_version` export → the plugin is loaded as a v1 compatibility plugin. x86 DLLs from other clients do not load in the x64 process; rebuild as x64.
 - **Plugins run only on local listen servers** owned by the player (`G_InitGame`, not dedicated, not matchmaking).
 - **Joining players need the same files**: the host advertises a plugin fingerprint (`rplug`) and the server refuses mismatched clients. No DLL is downloaded automatically.
 - **Servers without mods or plugins are unchanged**: no extra keys are sent or required, so older builds and other platforms keep joining.
@@ -16,8 +16,8 @@ This guide describes how the Requiem client (`blackops2_client.exe` and `blackop
 | --- | --- | --- |
 | Plugin host (x64) | [`source/plugin-host/requiem_plugins_notretail.cpp`](../source/plugin-host/requiem_plugins_notretail.cpp), [`requiem_plugins_notretail.h`](../source/plugin-host/requiem_plugins_notretail.h) | Loads DLLs, exposes the v1 interfaces, dispatches callbacks/scheduler/GSC/client commands, computes plugin/mod identity and validates the handshake |
 | Native SDK | [`sdk/requiem-sdk/include/requiem_sdk.hpp`](../sdk/requiem-sdk/include/requiem_sdk.hpp) | `requiem::sdk` |
-| Plutonium v1 compat | [`sdk/plutonium-sdk/plutonium_sdk.hpp`](../sdk/plutonium-sdk/plutonium_sdk.hpp) | `plutonium::sdk` with the identical v1 vtable prefix |
-| Examples | [`sdk/examples/requiem_example`](../sdk/examples/requiem_example), [`sdk/examples/plutonium_compat_example`](../sdk/examples/plutonium_compat_example) | Test plugins using logging, GSC, client commands, scheduler and callbacks |
+| Other clients v1 compat | [`sdk/otherclients-sdk/otherclients_sdk.hpp`](../sdk/otherclients-sdk/otherclients_sdk.hpp) | `otherclients::sdk` with the identical v1 vtable prefix |
+| Examples | [`sdk/examples/requiem_example`](../sdk/examples/requiem_example), [`sdk/examples/otherclients_compat_example`](../sdk/examples/otherclients_compat_example) | Test plugins using logging, GSC, client commands, scheduler and callbacks |
 | Plugin folder | `%LOCALAPPDATA%\Requiem\t6\storage\t6\plugins` | In a managed install the launcher links `runtime\mp\plugins` and `runtime\zm\plugins` to this folder |
 
 ### Host entry points (how the client calls the host)
@@ -30,7 +30,7 @@ The host is compiled in only for x64 Windows non-Switch builds (`REQUIEM_PLUGINS
 | Server game shutdown (`G_ShutdownGame`) | `on_game_shutdown` callbacks, then `RequiemPlugins_EndSession_NotRetail()` | End of a game session |
 | Frame (client main loop) | `RequiemPlugins_FrameMain_NotRetail()` | Every client frame — scheduler `main` thread |
 | Frame (game loop, `G_RunFrame`) | `RequiemPlugins_FrameGame_NotRetail()` | Every game frame — scheduler `game` thread |
-| GSC resolver (`Scr_PlutoGetFunction/GetMethod`) | `RequiemPlugins_GetGscFunction_NotRetail`, `RequiemPlugins_GetGscMethod_NotRetail` | Server script instance only |
+| GSC resolver hook | `RequiemPlugins_GetGscFunction_NotRetail`, `RequiemPlugins_GetGscMethod_NotRetail` | Server script instance only |
 | `SV_ExecuteClientCommand` | `RequiemPlugins_ClientCommand_NotRetail()` | After retail `ucmds`, before the retail fallback; ignored when `fromOldServer != 0` |
 | Game callbacks | `RequiemPlugins_OnGameInit/OnGameShutdown/OnScriptsLoad/OnScriptsExecute/OnPlayerPreConnect/OnPlayerConnect/OnPlayerDisconnect_NotRetail` | Matching game events |
 | Client connect packet | `RequiemIdentity_AddConnectKeys_NotRetail()` | `CL_CheckForResend` and split-screen guest connect |
@@ -54,7 +54,7 @@ When a session is not allowed, `EnsureLoaded` logs `[plugins] disabled for this 
 3. For each DLL:
    - read the PE COFF machine field; anything other than `0x8664` (x64) is skipped with `not an x64 DLL (machine ...); skipped`;
    - `LoadLibraryA`;
-   - if `requiem_sdk_version` exists it must return `1` (native Requiem plugin); otherwise it is a Plutonium SDK v1 compat plugin;
+   - if `requiem_sdk_version` exists it must return `1` (native Requiem plugin); otherwise it is a v1 compat plugin from other clients;
    - `on_initialize` is required and must return a plugin object;
    - `is_game_supported(t6)` must be true;
    - the host logs the plugin name and type, calls `on_startup(interface, t6)`.
@@ -84,7 +84,7 @@ Threads: `scheduler::thread::main` (client frame) and `scheduler::thread::game` 
 
 **callbacks** — `on_dvar_init()`, `on_after_dvar_init()`, `on_game_init(levelTime, restart)`, `on_game_shutdown(freeScripts)`, `on_player_pre_connect(clientNum)`, `on_player_connect(clientNum)`, `on_player_disconnect(clientNum)`, `on_scripts_load()`, `on_scripts_execute()`.
 
-**plugin** — `plugin_version()`, `plugin_name()`, `is_game_supported(game)`, `on_startup(interface, game)`, `on_shutdown()`. Native Requiem plugins add `plugin_author()` **after** the v1 prefix so the layout stays identical to the Plutonium compatibility ABI.
+**plugin** — `plugin_version()`, `plugin_name()`, `is_game_supported(game)`, `on_startup(interface, game)`, `on_shutdown()`. Native Requiem plugins add `plugin_author()` **after** the v1 prefix so the layout stays identical to the v1 compatibility ABI.
 
 ### Limits
 
@@ -100,19 +100,19 @@ Threads: `scheduler::thread::main` (client frame) and `scheduler::thread::game` 
 
 Callbacks that would overflow a table are ignored with a warning. Duplicate GSC/client-command names are ignored with a warning (`already registered; ignored`).
 
-## 4. Requiem SDK vs Plutonium SDK v1
+## 4. Requiem SDK vs other clients v1 SDK
 
-| Aspect | Requiem SDK (primary) | Plutonium SDK v1 (compatibility) |
+| Aspect | Requiem SDK (primary) | Other clients v1 SDK (compatibility) |
 | --- | --- | --- |
-| Header | `sdk/requiem-sdk/include/requiem_sdk.hpp` | `sdk/plutonium-sdk/plutonium_sdk.hpp` |
-| Namespace | `requiem::sdk` | `plutonium::sdk` |
+| Header | `sdk/requiem-sdk/include/requiem_sdk.hpp` | `sdk/otherclients-sdk/otherclients_sdk.hpp` |
+| Namespace | `requiem::sdk` | `otherclients::sdk` |
 | Version export | `requiem_sdk_version() == 1` (required for native) | absent (that is how the host detects compat) |
 | Entry point | `on_initialize()` | `on_initialize()` |
 | `plugin` vtable | identical v1 prefix + `plugin_author()` at the end | v1 only |
 | `iinterface` / interfaces | identical | identical |
 | Detection in host | `requiem_sdk_version` export | absence of that export |
 | Build | x64 (clang-cl or MSVC), DLL | x64 (DLL x86 does not load) |
-| Example | `sdk/examples/requiem_example` | `sdk/examples/plutonium_compat_example` |
+| Example | `sdk/examples/requiem_example` | `sdk/examples/otherclients_compat_example` |
 | Lifecycle | same host: local listen server only | same host: local listen server only |
 
 ## 5. Join protocol and identity
@@ -197,7 +197,7 @@ Callbacks that would overflow a table are ignored with a warning. Duplicate GSC/
 [plugins] Main Thread Delayed Test
 ```
 
-5. In the same log, an x86 DLL (such as a legacy Plutonium plugin) appears as `not an x64 DLL (machine 0x14c); skipped`.
+5. In the same log, an x86 DLL (from an older build of another client) appears as `not an x64 DLL (machine 0x14c); skipped`.
 6. Start matchmaking with DLLs installed: the log shows `[plugins] disabled for this session (matchmaking or dedicated server)`.
 
 ### Verified behaviour (build 46, 2026-12-28)
@@ -206,7 +206,7 @@ On a Windows 11 x64 machine, a local match started from the client (`map mp_raid
 
 ```
 [plugins] loading from ...\runtime\mp\plugins (3 DLL(s) found)
-[plugins] plutonium_example.dll: Plutonium SDK v1 Compat Example (Plutonium SDK v1 compatibility)
+[plugins] otherclients_example.dll: Other Clients SDK v1 Compat Example (other client SDK v1 compatibility)
 [plugins] Plugin Startup Called
 [plugins] requiem_example.dll: Requiem SDK Example (Requiem SDK v1)
 [plugins] Requiem SDK Example startup

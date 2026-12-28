@@ -17,7 +17,7 @@ For the API itself use the headers in [`sdk/`](../../sdk) and the guide in [`doc
 2. **`RequiemPlugins_EnsureLoaded_NotRetail()`** — called from `G_InitGame`:
    - lists top-level `*.dll` in `<exe dir>\plugins` (max 32 scanned, 16 loaded, sorted by name);
    - skips non-x64 PE files by reading the COFF machine field (`0x8664` is x64);
-   - loads the DLL, requires `on_initialize()`, accepts `requiem_sdk_version() == 1` as a native plugin and the absence of that export as a Plutonium SDK v1 compat plugin;
+   - loads the DLL, requires `on_initialize()`, accepts `requiem_sdk_version() == 1` as a native plugin and the absence of that export as a v1 compat plugin from other clients;
    - calls `plugin_name()`, `is_game_supported(t6)`, `on_startup(interface, t6)`;
    - after startup fires `on_dvar_init` / `on_after_dvar_init`.
 3. **Dispatch** — scheduler callbacks run from the client frame (`FrameMain`) and game frame (`FrameGame`); GSC resolution calls `GetGscFunction`/`GetGscMethod`; `SV_ExecuteClientCommand` calls `ClientCommand`; game events call the `On*` wrappers.

@@ -6,8 +6,8 @@
 // only when this process owns a local listen server that is neither dedicated
 // nor a matchmaking session; a matchmaking, dedicated or remote session never
 // starts plugins, and G_ShutdownGame stops them and clears their dispatch
-// tables. Plutonium SDK v1 plugins are supported through the same ABI (without
-// the requiem_sdk_version export).
+// tables. Plugins written for other clients' v1 SDK are supported through the
+// same ABI (without the requiem_sdk_version export).
 //
 // The identity helpers feed the join handshake: the client sends the SHA-256
 // fingerprint of its installed plugins and the name/fast signature of its mod,

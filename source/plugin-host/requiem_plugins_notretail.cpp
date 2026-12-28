@@ -5,7 +5,7 @@
 // server that is neither dedicated nor matchmaking, and exposes the Requiem SDK
 // v1 interfaces. A DLL is a native Requiem plugin when it exports
 // requiem_sdk_version (== 1) plus on_initialize; otherwise it is treated as a
-// Plutonium SDK v1 plugin (on_initialize only), whose interface layout is
+// v1 compatibility plugin from other clients (on_initialize only), whose layout is
 // identical to the Requiem SDK v1 prefix. G_ShutdownGame calls on_shutdown and
 // clears all dispatch tables, so a later matchmaking/dedicated session cannot
 // use a plugin started in an earlier local match.
@@ -16,7 +16,8 @@
 // Everything the host needs is plain Win32 + engine print helpers, so it does
 // not depend on the server or client modules. Main-thread scheduler callbacks
 // run from Com_Frame; game-thread ones from G_RunFrame; GSC builtins are
-// resolved by Scr_PlutoGetFunction_NotRetail / Scr_PlutoGetMethod_NotRetail;
+// resolved by the GSC resolver hooks (RequiemPlugins_GetGscFunction_NotRetail /
+// RequiemPlugins_GetGscMethod_NotRetail);
 // client commands are offered before the retail ClientCommand fallback.
 // ============================================================================
 
@@ -28,7 +29,7 @@
 // It is written with plain C++ types on purpose: this translation unit is built
 // with the recovered full_prelude, whose C runtime declarations must not be
 // mixed with the compiler's <cstdint>/<string>/<memory> headers. The virtual
-// function order below must stay identical to the SDK headers (Plutonium v1
+// function order below must stay identical to the SDK headers (the v1 ABI
 // compatibility depends on it).
 namespace rsdk
 {
@@ -165,7 +166,7 @@ namespace rif = rsdk::interfaces;
 
 bool SV_IsUNCMPMatchmakingUI(void);
 
-// The v1 plugin object layout shared by the Requiem SDK and the Plutonium SDK.
+// The v1 plugin object layout shared by the Requiem SDK and the compatibility SDK.
 // Do not reorder: the virtual table offsets must match both SDKs.
 struct RpPluginV1
 {
@@ -181,7 +182,7 @@ struct RpPlugin
 {
     void *module;
     RpPluginV1 *plugin;
-    int native; // 1: Requiem SDK (requiem_sdk_version export), 0: Plutonium SDK v1 compat
+    int native; // 1: Requiem SDK (requiem_sdk_version export), 0: other client v1 compat
     int started;
     char file[RP_PLUGIN_FILE_LEN];
     char name[RP_PLUGIN_NAME_LEN];
@@ -1058,7 +1059,7 @@ extern "C" const char *RequiemIdentity_CheckHostInfo_NotRetail(const char *info)
 }
 
 // ---------------------------------------------------------------------------
-// host interfaces (Requiem SDK v1 layout == Plutonium SDK v1 layout)
+// host interfaces (Requiem SDK v1 layout == other clients v1 SDK layout)
 // ---------------------------------------------------------------------------
 
 class HostLogging final : public rif::logging
@@ -1454,7 +1455,7 @@ extern "C" void RequiemPlugins_EnsureLoaded_NotRetail(void)
         initProc = Rp_Proc((void *)module, "on_initialize");
         if (initProc == (void *)0)
         {
-            Com_Printf(0, (char *)"[plugins] %s: missing on_initialize export; not a Requiem/Plutonium SDK plugin\n",
+            Com_Printf(0, (char *)"[plugins] %s: missing on_initialize export; not a Requiem/other client SDK plugin\n",
                        files[i]);
             FreeLibrary(module);
             continue;
@@ -1481,7 +1482,7 @@ extern "C" void RequiemPlugins_EnsureLoaded_NotRetail(void)
         if (native)
             Com_Printf(0, (char *)"[plugins] %s: %s (Requiem SDK v%u)\n", files[i], pluginName, sdkVersion);
         else
-            Com_Printf(0, (char *)"[plugins] %s: %s (Plutonium SDK v1 compatibility)\n", files[i], pluginName);
+            Com_Printf(0, (char *)"[plugins] %s: %s (other client SDK v1 compatibility)\n", files[i], pluginName);
 
         plugin->on_startup((void *)&s_interface, RP_GAME_T6);
 
