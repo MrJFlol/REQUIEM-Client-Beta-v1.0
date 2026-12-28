@@ -1,0 +1,252 @@
+# Requiem plugin system
+
+This guide describes how the Requiem client (`blackops2_client.exe` and `blackops2_zm.exe`, Windows x64) hosts native plugins, what a plugin can do, and the rules that keep matchmaking and other players safe.
+
+## 1. Summary
+
+- **Requiem SDK v1 is the primary API** (`requiem::sdk`, header [`sdk/requiem-sdk/include/requiem_sdk.hpp`](../sdk/requiem-sdk/include/requiem_sdk.hpp)). A native plugin exports `requiem_sdk_version() == 1` and `on_initialize()`.
+- **Plutonium SDK v1 is ABI/source compatibility** (`plutonium::sdk`, header [`sdk/plutonium-sdk/plutonium_sdk.hpp`](../sdk/plutonium-sdk/plutonium_sdk.hpp)). No `requiem_sdk_version` export → the plugin is loaded as a Plutonium-compatible plugin. x86 Plutonium DLLs do not load in the x64 process; rebuild as x64.
+- **Plugins run only on local listen servers** owned by the player (`G_InitGame`, not dedicated, not matchmaking).
+- **Joining players need the same files**: the host advertises a plugin fingerprint (`rplug`) and the server refuses mismatched clients. No DLL is downloaded automatically.
+- **Servers without mods or plugins are unchanged**: no extra keys are sent or required, so older builds and other platforms keep joining.
+
+## 2. Architecture
+
+| Piece | File in this repository | Role |
+| --- | --- | --- |
+| Plugin host (x64) | [`source/plugin-host/requiem_plugins_notretail.cpp`](../source/plugin-host/requiem_plugins_notretail.cpp), [`requiem_plugins_notretail.h`](../source/plugin-host/requiem_plugins_notretail.h) | Loads DLLs, exposes the v1 interfaces, dispatches callbacks/scheduler/GSC/client commands, computes plugin/mod identity and validates the handshake |
+| Native SDK | [`sdk/requiem-sdk/include/requiem_sdk.hpp`](../sdk/requiem-sdk/include/requiem_sdk.hpp) | `requiem::sdk` |
+| Plutonium v1 compat | [`sdk/plutonium-sdk/plutonium_sdk.hpp`](../sdk/plutonium-sdk/plutonium_sdk.hpp) | `plutonium::sdk` with the identical v1 vtable prefix |
+| Examples | [`sdk/examples/requiem_example`](../sdk/examples/requiem_example), [`sdk/examples/plutonium_compat_example`](../sdk/examples/plutonium_compat_example) | Test plugins using logging, GSC, client commands, scheduler and callbacks |
+| Plugin folder | `%LOCALAPPDATA%\Requiem\t6\storage\t6\plugins` | In a managed install the launcher links `runtime\mp\plugins` and `runtime\zm\plugins` to this folder |
+
+### Host entry points (how the client calls the host)
+
+The host is compiled in only for x64 Windows non-Switch builds (`REQUIEM_PLUGINS_ENABLED` in `requiem_plugins_notretail.h`).
+
+| Call site | Host function | When |
+| --- | --- | --- |
+| Server game init (`G_InitGame`) | `RequiemPlugins_EnsureLoaded_NotRetail()` | Start of a game session |
+| Server game shutdown (`G_ShutdownGame`) | `on_game_shutdown` callbacks, then `RequiemPlugins_EndSession_NotRetail()` | End of a game session |
+| Frame (client main loop) | `RequiemPlugins_FrameMain_NotRetail()` | Every client frame — scheduler `main` thread |
+| Frame (game loop, `G_RunFrame`) | `RequiemPlugins_FrameGame_NotRetail()` | Every game frame — scheduler `game` thread |
+| GSC resolver (`Scr_PlutoGetFunction/GetMethod`) | `RequiemPlugins_GetGscFunction_NotRetail`, `RequiemPlugins_GetGscMethod_NotRetail` | Server script instance only |
+| `SV_ExecuteClientCommand` | `RequiemPlugins_ClientCommand_NotRetail()` | After retail `ucmds`, before the retail fallback; ignored when `fromOldServer != 0` |
+| Game callbacks | `RequiemPlugins_OnGameInit/OnGameShutdown/OnScriptsLoad/OnScriptsExecute/OnPlayerPreConnect/OnPlayerConnect/OnPlayerDisconnect_NotRetail` | Matching game events |
+| Client connect packet | `RequiemIdentity_AddConnectKeys_NotRetail()` | `CL_CheckForResend` and split-screen guest connect |
+| Server `SVC_Info` / direct connect | `RequiemIdentity_AddServerInfoKeys_NotRetail()`, `RequiemIdentity_CheckConnect_NotRetail()` | `getinfo` replies and `SV_DirectConnect` |
+| Server browser / direct join | `RequiemPlugins_InventoryHash_NotRetail()`, `RequiemIdentity_CheckHostInfo_NotRetail()` | Join gate before the mod gate |
+| Process exit | `RequiemPlugins_Shutdown_NotRetail()` | Before the process leaves |
+
+## 3. Session policy
+
+`RequiemPlugins_HostAllowed_NotRetail()` returns true only when:
+
+- `Com_IsDedicatedBuild_desc()` is false, **and**
+- `SV_IsUNCMPMatchmakingUI()` is false (no `net_matchmaking_playlist` / `sv_matchmakingPlaylist`).
+
+When a session is not allowed, `EnsureLoaded` logs `[plugins] disabled for this session (matchmaking or dedicated server)`, stops any state left over from an earlier local match and returns without loading DLLs.
+
+### Lifecycle of a local session
+
+1. `G_InitGame` → `RequiemPlugins_EnsureLoaded_NotRetail()`.
+2. Allowed session: list top-level `*.dll` in `<exe dir>\plugins` (alphabetical, up to 32 scanned, 16 loaded; directories and reparse points skipped).
+3. For each DLL:
+   - read the PE COFF machine field; anything other than `0x8664` (x64) is skipped with `not an x64 DLL (machine ...); skipped`;
+   - `LoadLibraryA`;
+   - if `requiem_sdk_version` exists it must return `1` (native Requiem plugin); otherwise it is a Plutonium SDK v1 compat plugin;
+   - `on_initialize` is required and must return a plugin object;
+   - `is_game_supported(t6)` must be true;
+   - the host logs the plugin name and type, calls `on_startup(interface, t6)`.
+4. DLLs already loaded by an earlier local match in the same process are **not loaded again**; `on_startup` is called again with clean tables.
+5. After startup the host fires `on_dvar_init` and `on_after_dvar_init` callbacks.
+6. `G_ShutdownGame` fires `on_game_shutdown`, then `RequiemPlugins_EndSession_NotRetail()` calls `on_shutdown()` for started plugins and clears GSC, client command, scheduler and callback tables.
+7. Process exit calls `RequiemPlugins_Shutdown_NotRetail()`. DLLs are never unloaded with `FreeLibrary` after a successful start.
+
+### Interfaces (v1)
+
+**logging** — `info`, `warn`, `error` → `[plugins] ...` in the console/log.
+
+**gsc** — `register_function(name, void())` and `register_method(name, void(entref))` register server GSC builtins. The host answers the script linker and validation; in v1 callbacks receive no arguments and return no value. `entref = { uint16 entnum; uint16 classnum; }`.
+
+**client_command** — `register_client_command(name, void(int client_num))`. The callback runs on the client that sent the command.
+
+**scheduler**
+
+| Method | Behaviour |
+| --- | --- |
+| `once(cb, thread)` | Run once on the next frame of `thread` |
+| `delay(cb, ms, thread)` | Run once after `ms` milliseconds |
+| `every(cb, ms, thread)` | Run every `ms` ms while the callback returns `scheduler::reschedule` (return `scheduler::remove` to stop) |
+| `on_frame(cb, thread)` | Run every frame |
+
+Threads: `scheduler::thread::main` (client frame) and `scheduler::thread::game` (`G_RunFrame`).
+
+**callbacks** — `on_dvar_init()`, `on_after_dvar_init()`, `on_game_init(levelTime, restart)`, `on_game_shutdown(freeScripts)`, `on_player_pre_connect(clientNum)`, `on_player_connect(clientNum)`, `on_player_disconnect(clientNum)`, `on_scripts_load()`, `on_scripts_execute()`.
+
+**plugin** — `plugin_version()`, `plugin_name()`, `is_game_supported(game)`, `on_startup(interface, game)`, `on_shutdown()`. Native Requiem plugins add `plugin_author()` **after** the v1 prefix so the layout stays identical to the Plutonium compatibility ABI.
+
+### Limits
+
+| Item | Limit |
+| --- | --- |
+| Loaded plugins | 16 |
+| DLL files scanned | 32 |
+| GSC functions / methods | 256 each |
+| Client commands | 128 |
+| Scheduler entries | 128 |
+| Callbacks per event | 32 |
+| Callback names | 63 characters |
+
+Callbacks that would overflow a table are ignored with a warning. Duplicate GSC/client-command names are ignored with a warning (`already registered; ignored`).
+
+## 4. Requiem SDK vs Plutonium SDK v1
+
+| Aspect | Requiem SDK (primary) | Plutonium SDK v1 (compatibility) |
+| --- | --- | --- |
+| Header | `sdk/requiem-sdk/include/requiem_sdk.hpp` | `sdk/plutonium-sdk/plutonium_sdk.hpp` |
+| Namespace | `requiem::sdk` | `plutonium::sdk` |
+| Version export | `requiem_sdk_version() == 1` (required for native) | absent (that is how the host detects compat) |
+| Entry point | `on_initialize()` | `on_initialize()` |
+| `plugin` vtable | identical v1 prefix + `plugin_author()` at the end | v1 only |
+| `iinterface` / interfaces | identical | identical |
+| Detection in host | `requiem_sdk_version` export | absence of that export |
+| Build | x64 (clang-cl or MSVC), DLL | x64 (DLL x86 does not load) |
+| Example | `sdk/examples/requiem_example` | `sdk/examples/plutonium_compat_example` |
+| Lifecycle | same host: local listen server only | same host: local listen server only |
+
+## 5. Join protocol and identity
+
+| Key | Sent by | Content | When |
+| --- | --- | --- | --- |
+| `rplug` | Host (indexer/getinfo) and client (`connect`) | 32 hex: SHA-256 of `"<lowercase name> <size> <sha256>\n"` lines, alphabetical, first 16 DLLs — the same set the host loads | Host: allowed local session with DLLs in `plugins`. Client: any installed plugin DLL |
+| `rmod` | Host and client | Client-mod name from `fs_game mods/<name>` (max 40 chars, `[A-Za-z0-9._-]`, no `..`) | Client mod only (not server-only mods) |
+| `rmodhash` | Host and client | 16 hex: SHA-256 of `"<lowercase name> <size>\n"` for each top-level `.ff/.ipak/.iwd/.sabl/.sabs` file, with an overflow marker | Together with `rmod` |
+| `modded` | Host (indexer) | `1` when there is a plugin, mod, script or unlock-all | Server browser |
+| `migrating` | Client | `1` on host-migration reconnect | Handshake skips identity checks for migration |
+
+### Server browser (`joinserver`)
+
+1. Matchmaking metadata is checked first: host `modded` is refused in matchmaking playlists.
+2. `NetDirect_ModGate` (outside matchmaking) compares the browser row's `rplug` with `RequiemPlugins_InventoryHash_NotRetail()`. Mismatch: `This lobby runs Requiem plugins. Install the same DLL files in storage\t6\plugins to join.` Nothing is downloaded.
+3. The existing mod gate runs (compares `mod`/`modhash`, downloads only allowed file types with size and SHA-256 validation).
+4. Heartbeat publishes `modded\1`, `mod`, `modhash` and, when allowed, `rplug`.
+
+### Direct connect (`connect <ip>[:port]`)
+
+1. The client asks `getinfo`; the server replies with `rplug`/`rmod`/`rmodhash` when applicable.
+2. `NetDirect_Connect_f` calls `RequiemIdentity_CheckHostInfo_NotRetail(info)` before connecting and shows the error if something is missing.
+3. `CL_CheckForResend` (and the split-screen guest) adds `rplug`/`rmod`/`rmodhash` to the `connect` packet.
+4. `SV_DirectConnect` validates protocol and session, then `RequiemIdentity_CheckConnect_NotRetail`:
+   - `migrating != 0` → accepted (host-migration reconnect);
+   - host allowed with `rplug` → client `rplug` must match;
+   - host has a client mod → `rmod` and `rmodhash` must match.
+   Failure replies `error\n<reason>` before a slot/challenge is reserved.
+
+## 6. Security model
+
+| Threat | Mitigation | Known limit |
+| --- | --- | --- |
+| A third-party plugin running in my client when I join a remote server | Plugins are only loaded in `G_InitGame` of a local listen server; the client join path has no load call | A plugin is native local code; installing a DLL means trusting it |
+| A plugin giving an advantage in matchmaking | `HostAllowed` blocks matchmaking and dedicated; `EndSession` clears state; matchmaking hosts do not advertise plugins or `[MODDED]` | — |
+| Joining a plugin/mod server without the files | `rplug`/`rmod`/`rmodhash` in getinfo, heartbeat and connect; `SV_DirectConnect` check; browser gate | The client hash is self-declared; strong anti-cheat would need attestation |
+| Automatic plugin download | Plugins never use FastDL; the mod gate accepts only `.ff .ipak .iwd .sabl .sabs` | Mod assets are still untrusted content |
+| Wrong architecture / invalid ABI | PE machine check before `LoadLibrary`; `requiem_sdk_version != 1`, missing exports, null `on_initialize`, unsupported game are rejected | — |
+| Table overflows | Fixed limits (see above); bounded string copies | — |
+| State leaking from a local match into matchmaking | `G_ShutdownGame` → `EndSession` calls `on_shutdown` and clears every table; forbidden sessions also clear leftovers | The DLL stays mapped (no `FreeLibrary`) without active callbacks |
+| Breaking host migration | Identity check is skipped when `migrating != 0` | The migrated client was already admitted by the original host |
+
+### What plugins can and cannot do
+
+- ✔️ Log to the game console/log.
+- ✔️ Register GSC server functions/methods (v1: no arguments/return).
+- ✔️ Register client commands.
+- ✔️ Schedule callbacks on the main or game thread.
+- ✔️ React to game lifecycle/player callbacks.
+- ❌ Load in matchmaking, dedicated servers or remote client sessions.
+- ❌ Be downloaded automatically for joining players.
+
+## 7. Compatibility matrix
+
+| Client \ Server | Clean | Mod | Local plugin host | Matchmaking | Dedicated with mod | Dedicated with plugin |
+| --- | --- | --- | --- | --- | --- | --- |
+| Requiem x64, no mod/plugin | Join | Refused (mod) | Refused (plugin) | Normal | Refused (mod) | Normal (plugin ignored) |
+| Requiem x64, same mod | Join | Join | Refused if plugin missing | Normal (mod not loaded) | Join | Normal |
+| Requiem x64, same plugin | Join (plugin not loaded) | Join if mod matches | Join | Normal | Refused if mod differs | Normal (plugin not loaded) |
+| Older build / other platform | Join | Refused | Refused | Normal | Refused | Normal |
+
+## 8. Testing a plugin
+
+1. Build `sdk/examples/requiem_example` (x64).
+2. Copy `requiem_example.dll` to `%LOCALAPPDATA%\Requiem\t6\storage\t6\plugins\`.
+3. Start the game and open a local match (for example, in the console: `map mp_raid`).
+4. Look for the `[plugins]` lines in the console or in `launcher\runtime\mp\blackops2_client.log`:
+
+```
+[plugins] loading from ...\plugins (1 DLL(s) found)
+[plugins] requiem_example.dll: Requiem SDK Example (Requiem SDK v1)
+[plugins] Requiem SDK Example startup
+[plugins] 1 plugin(s) active
+[plugins] Dvar System Ready
+[plugins] Game Dvars Ready
+[plugins] Scripts Loading
+[plugins] Scripts Executing
+[plugins] Game Initialized
+[plugins] Main Frame Test!
+[plugins] Main Thread Once Test
+[plugins] Main Thread Delayed Test
+```
+
+5. In the same log, an x86 DLL (such as a legacy Plutonium plugin) appears as `not an x64 DLL (machine 0x14c); skipped`.
+6. Start matchmaking with DLLs installed: the log shows `[plugins] disabled for this session (matchmaking or dedicated server)`.
+
+### Verified behaviour (build 46, 2026-12-28)
+
+On a Windows 11 x64 machine, a local match started from the client (`map mp_raid`) loaded both example DLLs from `storage\t6\plugins`:
+
+```
+[plugins] loading from ...\runtime\mp\plugins (3 DLL(s) found)
+[plugins] plutonium_example.dll: Plutonium SDK v1 Compat Example (Plutonium SDK v1 compatibility)
+[plugins] Plugin Startup Called
+[plugins] requiem_example.dll: Requiem SDK Example (Requiem SDK v1)
+[plugins] Requiem SDK Example startup
+[plugins] GSC function 'testPluginFunction' already registered; ignored
+[plugins] GSC method 'testPluginMethod' already registered; ignored
+[plugins] client command 'testClientCommand' already registered; ignored
+[plugins] rm_plugin.dll: not an x64 DLL (machine 0x14c); skipped
+[plugins] 2 plugin(s) active
+[plugins] Dvar System Ready
+[plugins] Game Dvars Ready
+[plugins] Scripts Loading
+[plugins] Scripts Executing
+[plugins] Game Initialized!
+[plugins] Game Initialized
+[plugins] Main Frame Test!
+[plugins] Main Thread Once Test
+[plugins] Main Thread Delayed Test
+```
+
+The duplicate GSC/client-command warnings appear because both examples register the same names; the second registration is ignored by design.
+
+Not covered by this run: the in-game refusal/rejection paths between two machines (browser gate, `connect` error, `rplug` mismatch) and the dedicated-build skip; they are implemented and listed in the compatibility matrix for manual testing with two clients.
+
+## 9. Files touched in the client for the plugin host
+
+- `Engine/src/requiem_plugins_notretail.cpp`
+- `Engine/Include/requiem_plugins_notretail.h`
+- `Engine/src/script/scr_custom_scripts.cpp` (GSC resolver hooks)
+- `Game/Client/Modules/cl_main.cpp`, `Game/Client/Executable/modules/cl_splitscreen_pc/cl_splitscreen_guest.cpp` (connect keys)
+- `Game/Client/Executable/modules/net_direct_pc/net_direct_client.cpp` (heartbeat key + join gate)
+- `Game/Server/Modules/sv_main.cpp`, `sv_client_mp.cpp`, `g_main_mp.cpp` (getinfo, validate, callbacks, client command)
+- `Game/Client/Executable/modules/com_frame_pc/com_frame_client.cpp` (main-thread scheduler)
+- `Game/Client/Executable/modules/lui_cod_pc/lui_cod_systems_mp.cpp` (per-session spawn/end hooks)
+- `Engine/src/platform/win_main.cpp` (process exit shutdown)
+- `requiem-launcher/packaging/package_release.py` + launcher runtime (creates `storage\t6\plugins` and the runtime junctions)
+
+## 10. Limitations and next steps
+
+- A plugin is trusted native code: no sandbox, no signature requirement.
+- The plugin fingerprint sent by a client is self-declared; it prevents accidental mismatches and gates the server browser, but it is not anti-cheat attestation.
+- The mod fast hash covers names and sizes (up to 128 files), not file content. Mods with up to 16 client files still use full SHA-256 validation in the browser download.
+- GSC callbacks in v1 take no GSC arguments and return no value; richer GSC bindings are the natural next step for the SDK.
+- DLLs are never unloaded while the process lives (`FreeLibrary` is not called after startup).
