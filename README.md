@@ -52,6 +52,8 @@ Grab the newest installer from **[Releases → Latest](https://github.com/MrJFlo
 
 The launcher checks for updates on every start and can update itself in place (download → SHA-256 check → swap → relaunch, with rollback on failure).
 
+> **Automatic updates are paused for now.** If you have **launcher 2.0.38 or 2.0.39** (build 47/48), download and run **`RequiemSetup.exe`** from the latest release to move to build 50. See [Latest build](#-latest-build).
+
 ---
 
 ## ✨ Features
@@ -196,11 +198,16 @@ Read [`docs/PLUGINS.md`](docs/PLUGINS.md) for the complete lifecycle, callback l
 
 The newest build is always on the **[Releases](https://github.com/MrJFlol/REQUIEM-Client-Beta-v1.0-/releases/latest)** page — this repository keeps only the latest build.
 
-**Build 48 — Launcher 2.0.39**
+**Build 50 — Launcher 2.0.41**
 
-- **64-bit engine fixes (Multiplayer and Zombies):** the engine now reads the right types in AI secondary-target threat, party/team assignment sizes and rankings, league and party skill math, flame-damage timings, minigun turret spin, broad-phase sort values, the shared bad-place angle and the DObj radius used by entity link, sight traces and the killcam/demo view.
-- **Plugin host wording:** the compatibility SDK is named "other client SDK v1 compatibility" (same ABI); the README, SDK and plugin-host source no longer name other clients.
-- **From build 47:** launcher crash when picking the game folder fixed for real, and the 64-bit engine fixes from the RME report (occluders, Crazy Place light grid, effect lighting, noclip fog/detail, T6.LegacyMenu).
+- **Host handoff (host migration) now works on the 64-bit client (Multiplayer):** a 64-bit host can hand a match over to 32-bit players (PC x86 and Android) and to other 64-bit players, and a 64-bit player can take over a 32-bit host's match. The 64-bit host writes the match snapshot in the 32-bit format when a 32-bit player can take over; a 64-bit successor converts a 32-bit snapshot before loading it. What does not fit in 32 bits (more than 18 seats, 32 actors, 72 sentients) is refused whole, never cut. 64-bit builds up to build 48 do not take part in the handoff.
+- **Unlimited matches:** with **Remove 32-bit limitations** on, the handoff plan carries up to 80 seats (new `UMB3`/`UMS2` messages); a migrated match keeps its network mode and its seats, and 32-bit players are never dropped by a takeover.
+- **Bots stay in the match:** bots keep their seat, weapon and score across a handoff, and a 32-bit host can hand over a match whose bots are still joining.
+- **Safer handoff:** a refused snapshot is undone and the player leaves with the message instead of staying half connected; a PC up for more than 24.8 days now sends its plan; the PartyMigrate session-info message no longer overflows its buffer.
+- **New self-test:** `hostmigration_start selftest` in the console (x64) writes the running match in both formats and compares them.
+- **Launcher 2.0.41 — safer installer and updater:** the self-updater keeps the `runtime` folder, never follows junctions when mirroring or removing folders, and checks free disk space before the backup; `RequiemSetup.exe` upgrades an existing installation (even one with junctioned `zone`/`sound`/`video`) without touching your config, logs, storage or crash dumps.
+- **Automatic updates are paused:** the in-app updater stays off for now. If you are on **launcher 2.0.38 / 2.0.39** (build 47/48), download and run **`RequiemSetup.exe`** from this release instead of using the old updater.
+- **From build 48:** 64-bit engine type fixes (AI secondary-target threat, party/team assignment sizes and rankings, league and party skill math, flame-damage timings, minigun turret spin, broad-phase sort values, bad-place angle, DObj radius in entity link, sight traces and killcam/demo).
 
 ---
 
