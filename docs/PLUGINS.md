@@ -5,8 +5,9 @@ This guide describes how the Requiem client (`blackops2_client.exe` and `blackop
 ## 1. Summary
 
 - **Requiem SDK v1 is the primary API** (`requiem::sdk`, header [`sdk/requiem-sdk/include/requiem_sdk.hpp`](../sdk/requiem-sdk/include/requiem_sdk.hpp)). A native plugin exports `requiem_sdk_version() == 1` and `on_initialize()`.
-- **Other clients v1 SDK is ABI/source compatibility** (`otherclients::sdk`, header [`sdk/otherclients-sdk/otherclients_sdk.hpp`](../sdk/otherclients-sdk/otherclients_sdk.hpp)). No `requiem_sdk_version` export → the plugin is loaded as a v1 compatibility plugin. x86 DLLs from other clients do not load in the x64 process; rebuild as x64.
-- **Plugins run only on local listen servers** owned by the player (`G_InitGame`, not dedicated, not matchmaking).
+- **Other clients v1 SDK is ABI/source compatibility** (`otherclients::sdk`, header [`sdk/otherclients-sdk/otherclients_sdk.hpp`](../sdk/otherclients-sdk/otherclients_sdk.hpp)). No `requiem_sdk_version` export → the plugin is loaded as a v1 compatibility plugin.
+- **x64 and x86 DLLs both load.** x64 DLLs run inside the client process; x86 DLLs run in the bundled 32-bit helper `rqm_plugin_host_x86.exe` (same API, out of process). Both architectures can be mixed in the same folder.
+- **Plugins run on local listen servers** owned by the player (`G_InitGame`, not dedicated, not matchmaking) **and in guest sessions**: a client that joins a private listen host with the same plugin fingerprint runs the same plugin set for that match.
 - **Joining players need the same files**: the host advertises a plugin fingerprint (`rplug`) and the server refuses mismatched clients. No DLL is downloaded automatically.
 - **Servers without mods or plugins are unchanged**: no extra keys are sent or required, so older builds and other platforms keep joining.
 
@@ -14,7 +15,9 @@ This guide describes how the Requiem client (`blackops2_client.exe` and `blackop
 
 | Piece | File in this repository | Role |
 | --- | --- | --- |
-| Plugin host (x64) | [`source/plugin-host/requiem_plugins_notretail.cpp`](../source/plugin-host/requiem_plugins_notretail.cpp), [`requiem_plugins_notretail.h`](../source/plugin-host/requiem_plugins_notretail.h) | Loads DLLs, exposes the v1 interfaces, dispatches callbacks/scheduler/GSC/client commands, computes plugin/mod identity and validates the handshake |
+| Plugin host (x64) | [`source/plugin-host/requiem_plugins_notretail.cpp`](../source/plugin-host/requiem_plugins_notretail.cpp), [`requiem_plugins_notretail.h`](../source/plugin-host/requiem_plugins_notretail.h) | Loads DLLs, exposes the v1 interfaces, dispatches callbacks/scheduler/GSC/client commands, computes plugin/mod identity and validates the handshake; also owns the guest session |
+| x86 bridge (x64 client) | [`source/plugin-host/requiem_plugins_x86_notretail.cpp`](../source/plugin-host/requiem_plugins_x86_notretail.cpp), [`requiem_plugins_x86_protocol.h`](../source/plugin-host/requiem_plugins_x86_protocol.h) | Starts the x86 helper when the plugins folder has x86 DLLs, owns the two local pipes (overlapped, bounded timeouts), turns registered names into x64 stubs and forwards ticks, events and invokes |
+| x86 plugin host helper | [`source/plugin-host/requiem_plugins_x86_helper.cpp`](../source/plugin-host/requiem_plugins_x86_helper.cpp) (the same host compiled with `RP_X86_HELPER`) | `rqm_plugin_host_x86.exe`, shipped next to the client: loads the 32-bit DLLs, runs their callbacks and returns log lines and registrations in the reply outbox |
 | Native SDK | [`sdk/requiem-sdk/include/requiem_sdk.hpp`](../sdk/requiem-sdk/include/requiem_sdk.hpp) | `requiem::sdk` |
 | Other clients v1 compat | [`sdk/otherclients-sdk/otherclients_sdk.hpp`](../sdk/otherclients-sdk/otherclients_sdk.hpp) | `otherclients::sdk` with the identical v1 vtable prefix |
 | Examples | [`sdk/examples/requiem_example`](../sdk/examples/requiem_example), [`sdk/examples/otherclients_compat_example`](../sdk/examples/otherclients_compat_example) | Test plugins using logging, GSC, client commands, scheduler and callbacks |
@@ -36,6 +39,8 @@ The host is compiled in only for x64 Windows non-Switch builds (`REQUIEM_PLUGINS
 | Client connect packet | `RequiemIdentity_AddConnectKeys_NotRetail()` | `CL_CheckForResend` and split-screen guest connect |
 | Server `SVC_Info` / direct connect | `RequiemIdentity_AddServerInfoKeys_NotRetail()`, `RequiemIdentity_CheckConnect_NotRetail()` | `getinfo` replies and `SV_DirectConnect` |
 | Server browser / direct join | `RequiemPlugins_InventoryHash_NotRetail()`, `RequiemIdentity_CheckHostInfo_NotRetail()` | Join gate before the mod gate |
+| Server browser lobby (`NetDirect_ModGate` / `NetDirect_PartyConnect`) | `RequiemPlugins_NoteLobbyHostPlug_NotRetail()`, `RequiemPlugins_TakeLobbyHostPlug_NotRetail()` | Lobby (party) joins: the listed lobby's `rplug` is remembered at the gate and the guest session starts when the match starts (that path never calls `CheckHostInfo`) |
+| Client frame (guest session) | `RequiemPlugins_GuestFrame_NotRetail()` | Starts/ends the guest plugin set with the match state and pumps the `game`-thread scheduler on the main thread |
 | Process exit | `RequiemPlugins_Shutdown_NotRetail()` | Before the process leaves |
 
 ## 3. Session policy
@@ -62,6 +67,30 @@ When a session is not allowed, `EnsureLoaded` logs `[plugins] disabled for this 
 5. After startup the host fires `on_dvar_init` and `on_after_dvar_init` callbacks.
 6. `G_ShutdownGame` fires `on_game_shutdown`, then `RequiemPlugins_EndSession_NotRetail()` calls `on_shutdown()` for started plugins and clears GSC, client command, scheduler and callback tables.
 7. Process exit calls `RequiemPlugins_Shutdown_NotRetail()`. DLLs are never unloaded with `FreeLibrary` after a successful start.
+
+### x86 plugins (out-of-process helper)
+
+The x64 client cannot load 32-bit DLLs. When the plugins folder also holds x86 DLLs (PE machine `0x14c`), `RequiemPluginsX86_StartSession_NotRetail` starts `rqm_plugin_host_x86.exe` from the client's own folder — a 32-bit build of the same plugin host (`RP_X86_HELPER`). The helper is started **only** when at least one x86 DLL is present: an x64-only setup never pays for, or depends on, another process. Without the helper next to the client the log shows `x86 plugin host helper (rqm_plugin_host_x86.exe) not found; x86 DLLs are skipped` and the x64 DLLs keep working.
+
+The two processes talk over two local named pipes (`\\.\pipe\rqm_x86plug_<pid>_<tick>_in` / `_out`) with the request/reply framing of `requiem_plugins_x86_protocol.h`:
+
+- every request carries a tick (main/game frame), a game/player event, a shutdown, or an INVOKE for one registered GSC function/method or client command;
+- every reply carries an outbox: log lines (printed by the client as `[plugins] ...`, from any thread) and the GSC/client-command names the x86 plugins registered — each name becomes a small x64 stub in the client host that calls back into the helper;
+- the pipes are overlapped: connect waits at most 5 s and each read/write at most 30 s. A helper that does not attach or stops answering is terminated and its x86 DLLs are dropped for that session (the game keeps running; `x86 plugin host: ... did not connect` / the x64 plugins are unaffected);
+- the helper is stopped (`TerminateProcess`) and reaped when the session ends or the client exits.
+
+The API is identical to the in-process host: the same headers, the same v1 ABI, the same limits per process (16 plugins per architecture) and the same lifecycle. The difference is memory: an x86 plugin lives in the 32-bit helper process, so it cannot touch the client's data structures directly — it only uses the SDK interfaces (which is all v1 offers).
+
+### Guest sessions
+
+A client that joins a **private (non-matchmaking) listen host** which runs plugins gets a **guest session** when its installed plugin DLLs have the same fingerprint (`rplug`) the host advertises:
+
+1. Direct connect: `getinfo` → `RequiemIdentity_CheckHostInfo_NotRetail` compares `rplug` with `RequiemPlugins_InventoryHash_NotRetail()`. Same → notes the host has the same plugin set; different → `This server needs Requiem plugins. Put the same DLL files in storage\t6\plugins to join.` and the join is refused.
+2. Server browser / lobby path (`joinserver`): `NetDirect_ModGate` compares the listed row's `rplug` with the local fingerprint and notes it; `NetDirect_PartyConnect` consumes that note when the host starts the match. Mismatch: `This lobby runs Requiem plugins. Install the same DLL files in storage\t6\plugins to join.`
+3. Once the client is in the match, `RequiemPlugins_GuestFrame_NotRetail` starts the same plugin set for the match: the log shows `[plugins] guest session: loading from ...`, the DLLs start (`guest session: N plugin(s) active with the host's plugin set`) and receive dvar init, a synthetic game init, scripts load/execute and the `game`-thread scheduler pumped from the client frame. x64 DLLs run in the client process, x86 DLLs in the helper.
+4. When the match ends (or the host leaves) the session stops: `guest session ended`, `on_shutdown`, tables cleared.
+
+A host without plugins never sends `rplug`, so a client with plugins installed does not start a guest session. Matchmaking sessions never start one either. Split-screen and mod rules are unchanged.
 
 ### Interfaces (v1)
 
@@ -90,8 +119,8 @@ Threads: `scheduler::thread::main` (client frame) and `scheduler::thread::game` 
 
 | Item | Limit |
 | --- | --- |
-| Loaded plugins | 16 |
-| DLL files scanned | 32 |
+| Loaded plugins | 16 per host process (x64 client and x86 helper each) |
+| DLL files scanned | 32 (x64 and x86 DLLs share the count) |
 | GSC functions / methods | 256 each |
 | Client commands | 128 |
 | Scheduler entries | 128 |
@@ -197,7 +226,7 @@ Callbacks that would overflow a table are ignored with a warning. Duplicate GSC/
 [plugins] Main Thread Delayed Test
 ```
 
-5. In the same log, an x86 DLL (from an older build of another client) appears as `not an x64 DLL (machine 0x14c); skipped`.
+5. With an x86 DLL in the folder, the same log shows `[plugins] x86 plugin host: N plugin(s) active in rqm_plugin_host_x86.exe` followed by the plugin's lines; the helper is started only when an x86 DLL is present.
 6. Start matchmaking with DLLs installed: the log shows `[plugins] disabled for this session (matchmaking or dedicated server)`.
 
 ### Verified behaviour (build 46, 2026-12-28)
@@ -228,17 +257,32 @@ On a Windows 11 x64 machine, a local match started from the client (`map mp_raid
 
 The duplicate GSC/client-command warnings appear because both examples register the same names; the second registration is ignored by design.
 
-Not covered by this run: the in-game refusal/rejection paths between two machines (browser gate, `connect` error, `rplug` mismatch) and the dedicated-build skip; they are implemented and listed in the compatibility matrix for manual testing with two clients.
+### Verified behaviour (build 51, 2026-12-29)
+
+On a Windows 11 x64 machine with the 64-bit client (`blackops2_client.exe`, launcher 2.0.42):
+
+- **x64 plugin** (`requiem_example.dll`): host loads it in-process (`1 plugin(s) active`), all callbacks, scheduler (`main` and `game` threads) and the GSC function `testPluginFunction` from the test script fire.
+- **x86 plugins** (`requiem_example_x86.dll`, `otherclients_example_x86.dll`): the client starts `rqm_plugin_host_x86.exe` (`x86 plugin host: 2 plugin(s) active in rqm_plugin_host_x86.exe`), the helper loads both DLLs and their logs, GSC function, client command and scheduler callbacks run through the bridge; the helper exits when the session ends and no helper process is left behind.
+- **Mixed folder** (x64 + two x86 DLLs): `3 plugin(s) active`, both ABIs in the same match.
+- **Guest session:** a second x64 client with the same DLLs joins a private listen host (`connect 127.0.0.1`): `guest session: ... active with the host's plugin set`, the plugin's startup/GSC/scheduler lines appear on the guest, and `guest session ended` appears when the host leaves. Guests with a missing, extra or renamed DLL are refused with `This server needs Requiem plugins...` and keep no plugin loaded; a host without plugins does not start the guest's plugins.
+- **Same set, direct path:** the `rplug` in `getinfo`/heartbeat is the same fingerprint for the host and the guest.
+
+Not covered by this run: the dedicated-build skip; the browser refusal paths (`joinserver` with a mismatched plugin set) are covered by the game-side gate implemented in `NetDirect_ModGate`/`NetDirect_PartyConnect` (the lobby join itself was tested without plugins).
 
 ## 9. Files touched in the client for the plugin host
 
 - `Engine/src/requiem_plugins_notretail.cpp`
 - `Engine/Include/requiem_plugins_notretail.h`
+- `Engine/src/requiem_plugins_x86_notretail.cpp` (x64 side of the x86 bridge)
+- `Engine/src/requiem_plugins_x86_helper.cpp` (main of `rqm_plugin_host_x86.exe`)
+- `Engine/Include/requiem_plugins_x86_protocol.h`, `Engine/Include/requiem_plugins_x86_shim.h`
 - `Engine/src/script/scr_custom_scripts.cpp` (GSC resolver hooks)
 - `Game/Client/Modules/cl_main.cpp`, `Game/Client/Executable/modules/cl_splitscreen_pc/cl_splitscreen_guest.cpp` (connect keys)
-- `Game/Client/Executable/modules/net_direct_pc/net_direct_client.cpp` (heartbeat key + join gate)
+- `Game/Client/Executable/modules/net_direct_pc/net_direct_client.cpp` (heartbeat key, join gate, lobby plugin note, `PartyConnect` guest start)
 - `Game/Server/Modules/sv_main.cpp`, `sv_client_mp.cpp`, `g_main_mp.cpp` (getinfo, validate, callbacks, client command)
-- `Game/Client/Executable/modules/com_frame_pc/com_frame_client.cpp` (main-thread scheduler)
+- `Game/Client/Executable/modules/com_frame_pc/com_frame_client.cpp` (main-thread scheduler + guest session frame)
+- `Game/Client/Modules/cg_main_mp.cpp` (guest session hooks)
+- `Game/Client/Executable/client_console.cpp` (`CL_Console_Emit`: log sink used for `[plugins]` lines printed off the main thread)
 - `Game/Client/Executable/modules/lui_cod_pc/lui_cod_systems_mp.cpp` (per-session spawn/end hooks)
 - `Engine/src/platform/win_main.cpp` (process exit shutdown)
 - `requiem-launcher/packaging/package_release.py` + launcher runtime (creates `storage\t6\plugins` and the runtime junctions)
@@ -250,3 +294,5 @@ Not covered by this run: the in-game refusal/rejection paths between two machine
 - The mod fast hash covers names and sizes (up to 128 files), not file content. Mods with up to 16 client files still use full SHA-256 validation in the browser download.
 - GSC callbacks in v1 take no GSC arguments and return no value; richer GSC bindings are the natural next step for the SDK.
 - DLLs are never unloaded while the process lives (`FreeLibrary` is not called after startup).
+- An x86 plugin runs in the helper process: its callback runs while the client waits for the reply (synchronous RPC with a 30 s timeout per exchange); a plugin that blocks for longer drops the whole x86 set for that session instead of freezing the game.
+- The guest session is a private-match feature: matchmaking sessions never load plugins and a host without plugins never announces `rplug`.

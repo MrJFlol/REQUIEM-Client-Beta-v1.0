@@ -42,7 +42,7 @@ Grab the newest installer from **[Releases → Latest](https://github.com/MrJFlo
 | --- | --- |
 | **`RequiemSetup.exe`** | Recommended. One-click installer for Windows 10/11 x64. Installs to `%LOCALAPPDATA%\Requiem\t6` — no admin rights needed. Creates Desktop and Start Menu shortcuts. |
 | **`RequiemSetup.msi`** | Windows Installer package with the same content, for people who prefer MSI / managed deployment. |
-| **`RequiemSDK-Example-x64.zip`** | Optional. Prebuilt x64 example plugins (`requiem_example.dll`, `otherclients_example.dll`) plus the headers. Drop the DLL in `storage\t6\plugins` and start a local match. |
+| **`RequiemSDK-Example-x64.zip`** | Optional. Prebuilt example plugins — x64 (`requiem_example.dll`, `otherclients_example.dll`) and x86 (`requiem_example_x86.dll`, `otherclients_example_x86.dll`) — plus the headers. Drop the DLL(s) in `storage\t6\plugins` and start a local match. |
 
 **After installing**
 
@@ -52,7 +52,7 @@ Grab the newest installer from **[Releases → Latest](https://github.com/MrJFlo
 
 The launcher checks for updates on every start and can update itself in place (download → SHA-256 check → swap → relaunch, with rollback on failure).
 
-> **Automatic updates are paused for now.** If you have **launcher 2.0.38 or 2.0.39** (build 47/48), download and run **`RequiemSetup.exe`** from the latest release to move to build 50. See [Latest build](#-latest-build).
+> **Automatic updates are paused for now.** If you have **launcher 2.0.38 or 2.0.39** (build 47/48), download and run **`RequiemSetup.exe`** from the latest release to move to build 51. See [Latest build](#-latest-build).
 
 ---
 
@@ -113,10 +113,10 @@ The launcher checks for updates on every start and can update itself in place (d
 <td valign="top">
 
 ### 🔌 Plugins — Requiem SDK
-- Native x64 plugin host with **Requiem SDK v1**.
+- Native plugin host with **Requiem SDK v1**: x64 DLLs in-process, x86 DLLs through the bundled 32-bit helper.
 - **Other clients SDK v1** compatibility: the same host loads both ABIs.
 - Logging, GSC functions/methods, client commands, scheduler and 9 callbacks.
-- Plugins run **only on your own local matches** — never in matchmaking, never on remote servers.
+- Runs on **local matches** and in **guest sessions** (the same DLLs) — never in matchmaking, never on remote servers.
 
 </td>
 </tr>
@@ -126,7 +126,7 @@ The launcher checks for updates on every start and can update itself in place (d
 
 ## 🔌 Requiem SDK &amp; Plugins
 
-Requiem ships a real plugin host. A plugin is a Windows **x64 DLL** placed in `storage\t6\plugins` (the launcher links `runtime\mp\plugins` and `runtime\zm\plugins` to that folder). The host loads up to 16 DLLs at the start of a **local listen server** and exposes a small, stable v1 API.
+Requiem ships a real plugin host. A plugin is a Windows **DLL — x64 or x86** — placed in `storage\t6\plugins` (the launcher links `runtime\mp\plugins` and `runtime\zm\plugins` to that folder). x64 DLLs load inside the client; x86 DLLs load in the bundled **`rqm_plugin_host_x86.exe`** helper (same API, out of process, started only when the folder has x86 DLLs). The host loads up to 16 DLLs per architecture and exposes a small, stable v1 API.
 
 **Where everything lives in this repository**
 
@@ -187,7 +187,8 @@ Copy the DLL to `%LOCALAPPDATA%\Requiem\t6\storage\t6\plugins\`, start a local m
 **When plugins run**
 
 - ✅ Local listen server started from your own client (`G_InitGame`).
-- ❌ No matchmaking sessions, no dedicated server, no remote server joins.
+- ✅ Guest session: joining a private (non-matchmaking) listen host that runs the same plugin DLLs (same `rplug` fingerprint) runs the same plugin set for that match; it ends with the match.
+- ❌ No matchmaking sessions, no dedicated server, no remote server with a different plugin set.
 - ❌ DLLs are **never** downloaded automatically. Players joining a host that runs plugins must have the same DLLs installed; the server checks a plugin fingerprint (`rplug`) during the handshake.
 
 Read [`docs/PLUGINS.md`](docs/PLUGINS.md) for the complete lifecycle, callback list, limits and security model.
@@ -198,14 +199,14 @@ Read [`docs/PLUGINS.md`](docs/PLUGINS.md) for the complete lifecycle, callback l
 
 The newest build is always on the **[Releases](https://github.com/MrJFlol/REQUIEM-Client-Beta-v1.0-/releases/latest)** page — this repository keeps only the latest build.
 
-**Build 50 — Launcher 2.0.41**
+**Build 51 — Launcher 2.0.42**
 
-- **Host handoff (host migration) now works on the 64-bit client (Multiplayer):** a 64-bit host can hand a match over to 32-bit players (PC x86 and Android) and to other 64-bit players, and a 64-bit player can take over a 32-bit host's match. The 64-bit host writes the match snapshot in the 32-bit format when a 32-bit player can take over; a 64-bit successor converts a 32-bit snapshot before loading it. What does not fit in 32 bits (more than 18 seats, 32 actors, 72 sentients) is refused whole, never cut. 64-bit builds up to build 48 do not take part in the handoff.
-- **Unlimited matches:** with **Remove 32-bit limitations** on, the handoff plan carries up to 80 seats (new `UMB3`/`UMS2` messages); a migrated match keeps its network mode and its seats, and 32-bit players are never dropped by a takeover.
-- **Bots stay in the match:** bots keep their seat, weapon and score across a handoff, and a 32-bit host can hand over a match whose bots are still joining.
-- **Safer handoff:** a refused snapshot is undone and the player leaves with the message instead of staying half connected; a PC up for more than 24.8 days now sends its plan; the PartyMigrate session-info message no longer overflows its buffer.
-- **New self-test:** `hostmigration_start selftest` in the console (x64) writes the running match in both formats and compares them.
-- **Launcher 2.0.41 — safer installer and updater:** the self-updater keeps the `runtime` folder, never follows junctions when mirroring or removing folders, and checks free disk space before the backup; `RequiemSetup.exe` upgrades an existing installation (even one with junctioned `zone`/`sound`/`video`) without touching your config, logs, storage or crash dumps.
+- **Plugins on the 64-bit client — x64 and x86:** x64 DLLs load in the client as before; **x86 (32-bit) plugin DLLs** now work too. The client starts the bundled `rqm_plugin_host_x86.exe` helper (out of process) only when `storage\t6\plugins` has x86 DLLs, and forwards logging, GSC functions/methods, client commands, scheduler and callbacks over a local pipe with bounded timeouts. Both ABIs can run side by side in the same folder.
+- **Guest sessions:** a player who joins a private listen host with the same plugin DLL set (same `rplug` fingerprint) runs the same plugins for that match, like a solo host, and the session ends when the match ends. A different DLL set (missing, extra or renamed DLL) is still refused with a clear message, and a host without plugins never starts the guest's plugins. Tested with direct connect (`connect <ip>`); the server browser path is described in `docs/PLUGINS.md`.
+- **No more "Missing: steam_api.dll / localization.txt":** the 64-bit client does not use the 32-bit `steam_api.dll` (it only delay-loads the optional `steam_api64.dll`/`binkw64.dll`), so the launcher no longer asks for it and no longer refuses a game folder without it. When `localization.txt` is missing, the client and the launcher create the standard English file automatically.
+- **Host handoff tested with more players:** 64-bit host handoff (crash and pause-leave) with 3 and 4 clients, with 32-bit guests in the match, with bots, and in unlimited mode (the migrated match keeps its network mode and seats).
+- **Online on 64-bit:** server browser list (`servers`, `indexstatus`), public and PIN-locked lobbies (`joinserver <id> [pin]`), direct `connect` and the online lobby self-test tested against the local indexer.
+- **From build 50:** host handoff between 32-bit and 64-bit players and the unlimited-match handoff plan (`UMB3`/`UMS2`); bots keep seat, weapon and score across a handoff; safer installer and self-updater (keeps `runtime`, never follows junctions, checks free disk space); `RequiemSetup.exe` upgrades an existing installation without touching config, logs, storage or crash dumps.
 - **Automatic updates are paused:** the in-app updater stays off for now. If you are on **launcher 2.0.38 / 2.0.39** (build 47/48), download and run **`RequiemSetup.exe`** from this release instead of using the old updater.
 - **From build 48:** 64-bit engine type fixes (AI secondary-target threat, party/team assignment sizes and rankings, league and party skill math, flame-damage timings, minigun turret spin, broad-phase sort values, bad-place angle, DObj radius in entity link, sight traces and killcam/demo).
 
@@ -229,14 +230,14 @@ The newest build is always on the **[Releases](https://github.com/MrJFlol/REQUIE
 ├── docs/
 │   └── PLUGINS.md                plugin system guide (lifecycle, hooks, security)
 └── source/
-    └── plugin-host/              plugin host reference source (C++17, Win32)
+    └── plugin-host/              plugin host reference source (C++17, Win32, x64 host + x86 helper bridge)
 ```
 
 ---
 
-## 🛠️ Build a plugin (Windows x64)
+## 🛠️ Build a plugin (Windows x64 or x86)
 
-Requirements: **Windows 10/11 x64** and an x64 C++ toolchain — **LLVM clang-cl** or **Visual Studio 2022** (`cl.exe`).
+Requirements: **Windows 10/11 x64** and a C++ toolchain — **LLVM clang-cl** or **Visual Studio 2022** (`cl.exe`). The same headers build **x64** plugins (loaded by the client) and **x86** plugins (loaded by the bundled `rqm_plugin_host_x86.exe` helper).
 
 ```bat
 :: Native Requiem SDK plugin
@@ -249,6 +250,8 @@ cd ..\otherclients_compat_example
 build.bat
 :: -> otherclients_example.dll
 ```
+
+For an **x86 plugin**, compile the same source with a 32-bit toolchain (for example `clang-cl --target=i686-pc-windows-msvc /LD /O2 /std:c++17 ...`); the DLL goes in the same `storage\t6\plugins` folder.
 
 Install: copy the DLL into `%LOCALAPPDATA%\Requiem\t6\storage\t6\plugins\`. See [`sdk/examples`](sdk/examples) for both examples and [`docs/PLUGINS.md`](docs/PLUGINS.md) for every interface.
 

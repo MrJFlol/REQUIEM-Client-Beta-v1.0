@@ -1,6 +1,6 @@
 # Requiem SDK
 
-The **Requiem SDK** is the native plugin API of the Requiem client (Windows x64). A plugin is a DLL that the host loads at the start of a local listen server and that can log, schedule work, register GSC functions/methods and client commands, and subscribe to game callbacks.
+The **Requiem SDK** is the native plugin API of the Requiem client (Windows x64). A plugin is a DLL — **x64 or x86** — that the host loads at the start of a local listen server (or of a private-match guest session with the same DLLs) and that can log, schedule work, register GSC functions/methods and client commands, and subscribe to game callbacks.
 
 Plugins written for the v1 SDK API of **other clients** are supported through the same host: the same plugin source compiles unchanged with [`sdk/otherclients-sdk/otherclients_sdk.hpp`](otherclients-sdk/otherclients_sdk.hpp) and is loaded through a compatible v1 ABI.
 
@@ -15,17 +15,20 @@ Plugins written for the v1 SDK API of **other clients** are supported through th
 | `sdk/examples/requiem_example/` | Native example (all interfaces) + `build.bat` |
 | `sdk/examples/otherclients_compat_example/` | Example written in the v1 SDK style of other clients + `build.bat` |
 | `docs/PLUGINS.md` | Plugin system guide |
-| `source/plugin-host/` | Plugin host implementation used by the client |
+| `source/plugin-host/` | Plugin host implementation used by the client (x64 host + x86 bridge/helper) |
 
 ## Install location
 
-Put x64 DLLs in:
+Put x64 and/or x86 DLLs in:
 
 ```
 %LOCALAPPDATA%\Requiem\t6\storage\t6\plugins\
 ```
 
-The launcher links `runtime\mp\plugins` and `runtime\zm\plugins` to that folder. The host reads the top-level `*.dll` files of the folder next to the running client executable (`<exe dir>\plugins`), in alphabetical order, up to 16 DLLs. Directories and symlinks/reparse points are ignored. Non-x64 DLLs are skipped with a clear log line (`not an x64 DLL (machine 0x14c); skipped`).
+The launcher links `runtime\mp\plugins` and `runtime\zm\plugins` to that folder. The host reads the top-level `*.dll` files of the folder next to the running client executable (`<exe dir>\plugins`), in alphabetical order, up to 16 DLLs per architecture. Directories and symlinks/reparse points are ignored. Files that are neither x64 (`0x8664`) nor x86 (`0x14c`) DLLs are skipped with a clear log line.
+
+- **x64 DLLs** load inside the client process.
+- **x86 DLLs** load in the bundled 32-bit helper `rqm_plugin_host_x86.exe` (next to the client), started only when the folder has at least one x86 DLL. Same API, same headers, out of process: logging, GSC functions/methods, client commands, scheduler and callbacks all work through a local pipe. Without the helper, x86 DLLs are skipped (`x86 plugin host helper (rqm_plugin_host_x86.exe) not found; x86 DLLs are skipped`) and x64 DLLs keep working.
 
 ## Plugin contract
 
@@ -87,11 +90,12 @@ The interface layout is exactly the v1 prefix shared with the v1 SDK of other cl
 
 ## When plugins run
 
-Plugins run **only on a local listen server owned by your own client** (`G_InitGame`):
+Plugins run on a **local listen server owned by your own client** (`G_InitGame`) **and in guest sessions** on a private listen host that runs the same DLLs:
 
 - ❌ **Not in matchmaking** — `SV_IsUNCMPMatchmakingUI()` blocks loading; the log shows `[plugins] disabled for this session (matchmaking or dedicated server)`.
 - ❌ **Not on a dedicated server** — `Com_IsDedicatedBuild_desc()` blocks loading.
-- ❌ **Not when joining a remote server** — there is no plugin load path in the client join flow.
+- ❌ **Not when joining a remote/dedicated server or a host with a different plugin set** — there is no plugin load path for those joins.
+- ✔️ **Guest session** — joining a private (non-matchmaking) listen host that advertises the same plugin fingerprint (`rplug`) starts the same plugin set for that match (`guest session: ... active with the host's plugin set`) and ends it when the match ends (`guest session ended`).
 - ✔️ **End of a local match** — `G_ShutdownGame` fires `on_game_shutdown`, then `on_shutdown` runs and every dispatch table is cleared. The DLL stays loaded for the process lifetime; the next local match calls `on_startup` again with fresh tables.
 - ✔️ **Process exit** — `on_shutdown` is called for started plugins before exit. DLLs are never unloaded while the process is alive.
 
@@ -103,6 +107,7 @@ Any local server that has plugins in `plugins` is a modified server outside matc
 - The host advertises `rplug` — a 32-hex SHA-256 fingerprint of the installed plugin DLLs (lowercase `name size sha256\n` lines, alphabetical, first 16) — in the server browser heartbeat and `getinfo`.
 - Clients send their own `rplug` (plus `rmod`/`rmodhash` for client mods) in the `connect` packet.
 - `SV_DirectConnect` rejects a client whose plugin/mod set differs, with a clear message (`This server uses Requiem plugins. Install the same DLL files in storage\t6\plugins and try again.`).
+- A client with the **same** plugin DLLs that joins a private listen host runs the same plugin set as a **guest session** for that match (direct `connect` or `joinserver` through the browser). The fingerprint covers names, sizes and SHA-256 of the DLLs, so a renamed, missing or extra DLL is refused.
 - **No plugin DLL is ever downloaded automatically.** The server browser mod gate only downloads `.ff .ipak .iwd .sabl .sabs` with size and SHA-256 validation.
 - Servers without mods or plugins do not send or require these keys; other clients and platforms keep joining them normally.
 
@@ -121,6 +126,13 @@ clang-cl /LD /O2 /std:c++17 /I sdk\otherclients-sdk ^
 ```
 
 Or simply run `sdk\examples\requiem_example\build.bat` and `sdk\examples\otherclients_compat_example\build.bat`.
+
+For an **x86 plugin** (loaded by the bundled `rqm_plugin_host_x86.exe` helper), compile the same source with a 32-bit toolchain, for example:
+
+```bat
+clang-cl --target=i686-pc-windows-msvc /LD /O2 /std:c++17 /I sdk\requiem-sdk\include ^
+    sdk\examples\requiem_example\dllmain.cpp /Fe:requiem_example_x86.dll
+```
 
 Copy the DLLs to `%LOCALAPPDATA%\Requiem\t6\storage\t6\plugins\`, start a local match, and check the console/log:
 
@@ -141,4 +153,4 @@ Copy the DLLs to `%LOCALAPPDATA%\Requiem\t6\storage\t6\plugins\`, start a local 
 - Keep `on_startup`/`on_shutdown` fast; schedule heavy work through the scheduler.
 - Return `scheduler::reschedule` from `every` callbacks to keep repeating; return `remove` to stop.
 - Plugins are native code with the same privileges as the game. Only install DLLs from sources you trust.
-- x86 DLLs (older builds of other clients) cannot load into the x64 client — rebuild them as x64.
+- x86 plugins run in the helper process (`rqm_plugin_host_x86.exe`): every callback/interface call is a synchronous pipe round trip (bounded timeouts) and the plugin cannot touch the client's memory directly. Both architectures can be installed together; each host process loads up to 16 DLLs.

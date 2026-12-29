@@ -25,6 +25,17 @@
 
 #if REQUIEM_PLUGINS_ENABLED
 
+#include "requiem_plugins_x86_protocol.h"
+#if defined(RP_X86_HELPER)
+#include "requiem_plugins_x86_shim.h"
+#endif
+// x64 client: x86 DLLs run in the x86 plugin host helper.
+#if !defined(RP_X86_HELPER) && defined(T6_X64)
+#define RP_X86_BRIDGE 1
+#else
+#define RP_X86_BRIDGE 0
+#endif
+
 // Mirror of the Requiem SDK v1 ABI (sdk/requiem-sdk/include/requiem_sdk.hpp).
 // It is written with plain C++ types on purpose: this translation unit is built
 // with the recovered full_prelude, whose C runtime declarations must not be
@@ -229,6 +240,9 @@ using RpScriptsExecuteCb = rif::callbacks::on_scripts_execute_callback;
 static RpPlugin s_plugins[RP_MAX_PLUGINS];
 static int s_pluginCount;
 static int s_sessionActive;
+// Lobby path (joinserver -> join -> PartyConnect) never calls CheckHostInfo: the mod
+// gate notes here that the host runs the same plugin set the local client has.
+static int s_lobbyHostPlug;
 static int s_noPluginsLogged;
 static int s_shutdownDone;
 
@@ -325,22 +339,64 @@ static void Rp_Unlock(void)
     LeaveCriticalSection((LPCRITICAL_SECTION__alt1)&s_lock);
 }
 
+// The client console tee (client_console.cpp) only sees Com_Printf made on the main
+// thread: retail Sys_Print gates Conbuf_AppendText on the main thread id. A plugin
+// callback that runs on the game thread (SV_ServerThread: scheduler `game` callbacks,
+// player connect events, GSC builtins called by server scripts) would print to the
+// game console only and never reach the log file. CL_Console_Emit is the same sink
+// the tee uses and is safe from any thread; the dedicated server and the x86 helper
+// link the no-op fallback.
+#if !defined(RP_X86_HELPER)
+extern "C" void CL_Console_Emit(const char *text);
+extern "C" void Rp_ConsoleEmit_Fallback(const char *text) { (void)text; }
+#pragma comment(linker, "/alternatename:CL_Console_Emit=Rp_ConsoleEmit_Fallback")
+#endif
+
+extern "C" void RequiemPlugins_EmitLine_NotRetail(int level, const char *line)
+{
+    if (!line) return;
+    if (level == 1)
+        Com_PrintWarning(0, (char *)"%s", line);
+    else if (level == 2)
+        Com_PrintError(0, (char *)"%s", line);
+    else
+        Com_Printf(0, (char *)"%s", line);
+#if !defined(RP_X86_HELPER)
+    if (!Sys_IsMainThread())
+        CL_Console_Emit(line);
+#endif
+}
+
 static void Rp_LogLine(int kind, const char *message)
 {
     if (!message) return;
     int n = Rp_StrLen(message);
     bool newline = n > 0 && message[n - 1] == '\n';
     const char *suffix = newline ? "" : "\n";
+#if defined(RP_X86_HELPER)
+    // The helper's own output never reaches the client log; its lines go out through
+    // the reply outbox instead (RequiemPlugins_EmitLine_NotRetail on the client side).
     if (kind == 1)
         Com_PrintWarning(0, (char *)"[plugins] %s%s", message, suffix);
     else if (kind == 2)
         Com_PrintError(0, (char *)"[plugins] %s%s", message, suffix);
     else
         Com_Printf(0, (char *)"[plugins] %s%s", message, suffix);
+#else
+    char line[1200];
+    // _snprintf, not Com_sprintf: the corpus Com_sprintf template overload matches
+    // (const char *, const char *) arguments and has no definition.
+    _snprintf(line, (uint)sizeof(line), (char *)"[plugins] %s%s", message, suffix);
+    line[sizeof(line) - 1] = 0;
+    RequiemPlugins_EmitLine_NotRetail(kind, line);
+#endif
 }
 
 static void Rp_PluginDir(char *dir, int cap)
 {
+#if defined(RP_X86_HELPER)
+    Rp_Copy(dir, cap, RpX86H_PluginDir());
+#else
     const char *install = Sys_DefaultInstallPath();
     if (!install) install = "";
     int n = Rp_StrLen(install);
@@ -349,6 +405,7 @@ static void Rp_PluginDir(char *dir, int cap)
     else
         _snprintf(dir, (uint)cap, (char *)"%s\\plugins", install);
     dir[cap - 1] = 0;
+#endif
 }
 
 static int Rp_FindDlls(const char *dir, char names[][RP_PLUGIN_FILE_LEN], int maxNames)
@@ -726,6 +783,7 @@ extern "C" int RequiemPlugins_InventoryHash_NotRetail(char *hash, int hashSize)
     return 1;
 }
 
+#if !defined(RP_X86_HELPER)
 static int Rp_ValidModName(const char *s)
 {
     int n = 0;
@@ -944,7 +1002,9 @@ static int Rp_ModIdentity(char *name, int nameCap, char *hash, int hashCap)
     Rp_Copy(hash, hashCap, fast);
     return 1;
 }
+#endif // !RP_X86_HELPER
 
+#if !defined(RP_X86_HELPER)
 extern "C" void RequiemIdentity_AddConnectKeys_NotRetail(char *info, int infoSize)
 {
     char plug[RP_PLUGIN_HASH_LEN];
@@ -1029,6 +1089,8 @@ extern "C" const char *RequiemIdentity_CheckHostInfo_NotRetail(const char *info)
     char hostHash[RP_MOD_HASH_LEN];
 
     if (!info) return 0;
+    RequiemPlugins_GuestNoteHost_NotRetail(0);
+    s_lobbyHostPlug = 0;
     Rp_Copy(hostPlug, (int)sizeof(hostPlug), Info_ValueForKey((char *)info, (char *)"rplug"));
     if (hostPlug[0])
     {
@@ -1040,6 +1102,9 @@ extern "C" const char *RequiemIdentity_CheckHostInfo_NotRetail(const char *info)
                         (char *)"This server needs Requiem plugins. Put the same DLL files in storage\\t6\\plugins to join.");
             return s_hostInfoError;
         }
+        // Same fingerprint as the host: the guest session starts this plugin set
+        // once the client is connected to the private match (GuestFrame).
+        RequiemPlugins_GuestNoteHost_NotRetail(1);
     }
     Rp_Copy(hostMod, (int)sizeof(hostMod), Info_ValueForKey((char *)info, (char *)"rmod"));
     Rp_Copy(hostHash, (int)sizeof(hostHash), Info_ValueForKey((char *)info, (char *)"rmodhash"));
@@ -1057,6 +1122,7 @@ extern "C" const char *RequiemIdentity_CheckHostInfo_NotRetail(const char *info)
     }
     return 0;
 }
+#endif // !RP_X86_HELPER
 
 // ---------------------------------------------------------------------------
 // host interfaces (Requiem SDK v1 layout == other clients v1 SDK layout)
@@ -1094,6 +1160,9 @@ private:
             return;
         }
         s_gscMethods[s_gscMethodCount].fn = (void *)callback;
+#if defined(RP_X86_HELPER)
+        RpX86H_NotifyGscMethod(s_gscMethodCount, s_gscMethods[s_gscMethodCount].name);
+#endif
         ++s_gscMethodCount;
         Rp_Unlock();
     }
@@ -1119,6 +1188,9 @@ private:
             return;
         }
         s_gscFunctions[s_gscFunctionCount].fn = (void *)callback;
+#if defined(RP_X86_HELPER)
+        RpX86H_NotifyGscFunction(s_gscFunctionCount, s_gscFunctions[s_gscFunctionCount].name);
+#endif
         ++s_gscFunctionCount;
         Rp_Unlock();
     }
@@ -1148,6 +1220,9 @@ private:
             return;
         }
         s_clientCommands[s_clientCommandCount].callback = callback;
+#if defined(RP_X86_HELPER)
+        RpX86H_NotifyClientCommand(s_clientCommandCount, s_clientCommands[s_clientCommandCount].name);
+#endif
         ++s_clientCommandCount;
         Rp_Unlock();
     }
@@ -1300,9 +1375,13 @@ static void Rp_FireDvarInitCallbacks(void)
 
 extern "C" int RequiemPlugins_HostAllowed_NotRetail(void)
 {
+#if defined(RP_X86_HELPER)
+    return 1;   // the helper is started by the client only for allowed sessions
+#else
     if (Com_IsDedicatedBuild_desc()) return 0;
     if (SV_IsUNCMPMatchmakingUI()) return 0;
     return 1;
+#endif
 }
 
 static void Rp_StopStartedPluginsUnlocked(void)
@@ -1339,50 +1418,41 @@ static void Rp_ClearSessionUnlocked(void)
     s_sessionActive = 0;
 }
 
-extern "C" void RequiemPlugins_EndSession_NotRetail(void)
-{
-    if (!s_lockReady) return;
-    Rp_Lock();
-    Rp_StopStartedPluginsUnlocked();
-    Rp_ClearSessionUnlocked();
-    Rp_Unlock();
-}
-
-extern "C" void RequiemPlugins_EnsureLoaded_NotRetail(void)
+// Loads the plugin DLLs of <exe>\plugins for the current session; caller holds no lock.
+// Returns the number of plugins that started (in-process DLLs plus, in the x64 client,
+// the plugins loaded by the x86 plugin host helper).
+static int Rp_LoadSessionCore(int guest)
 {
     char dir[512];
     char files[RP_MAX_PLUGIN_FILES][RP_PLUGIN_FILE_LEN];
     int fileCount;
+#if RP_X86_BRIDGE
+    int x86Count = 0;   // x86 DLLs found in the folder (loaded by rqm_plugin_host_x86.exe)
+#endif
 
-    if (!RequiemPlugins_HostAllowed_NotRetail())
-    {
-        if (s_sessionActive && s_lockReady)
-        {
-            Rp_Lock();
-            Rp_StopStartedPluginsUnlocked();
-            Rp_ClearSessionUnlocked();
-            Rp_Unlock();
-        }
-        Com_Printf(0, (char *)"[plugins] disabled for this session (matchmaking or dedicated server)\n");
-        return;
-    }
-    if (s_sessionActive) return;
     Rp_Lock();
-    if (s_sessionActive) { Rp_Unlock(); return; }
+    if (s_sessionActive) { Rp_Unlock(); return s_pluginCount; }
 
     Rp_PluginDir(dir, (int)sizeof(dir));
     fileCount = Rp_FindDlls(dir, files, RP_MAX_PLUGIN_FILES);
     if (fileCount == 0)
     {
+#if !defined(RP_X86_HELPER)
         if (!s_noPluginsLogged)
         {
             s_noPluginsLogged = 1;
             Com_Printf(0, (char *)"[plugins] no plugin DLLs in %s\n", dir);
         }
+#endif
         Rp_Unlock();
-        return;
+        return 0;
     }
-    Com_Printf(0, (char *)"[plugins] loading from %s (%d DLL(s) found)\n", dir, fileCount);
+#if !defined(RP_X86_HELPER)
+    if (guest)
+        Com_Printf(0, (char *)"[plugins] guest session: loading from %s (%d DLL(s) found)\n", dir, fileCount);
+    else
+        Com_Printf(0, (char *)"[plugins] loading from %s (%d DLL(s) found)\n", dir, fileCount);
+#endif
 
     for (int i = 0; i < fileCount; ++i)
     {
@@ -1394,8 +1464,8 @@ extern "C" void RequiemPlugins_EnsureLoaded_NotRetail(void)
         }
         if (existing)
         {
-            // The DLL stays loaded for the process lifetime; a later local
-            // session calls on_startup again with fresh dispatch tables.
+            // The DLL stays loaded for the process lifetime; a later session calls
+            // on_startup again with fresh dispatch tables.
             if (existing->plugin && !existing->started)
             {
                 existing->plugin->on_startup((void *)&s_interface, RP_GAME_T6);
@@ -1423,12 +1493,26 @@ extern "C" void RequiemPlugins_EnsureLoaded_NotRetail(void)
                 Com_Printf(0, (char *)"[plugins] %s: not a valid PE file; skipped\n", files[i]);
                 continue;
             }
+#if defined(RP_X86_HELPER)
+            // The helper only owns the 32-bit DLLs; the x64 client loads the x64 ones.
+            if (machine != 0x14cu) continue;
+#elif defined(T6_X64)
+            // x64 client: x86 DLLs go to the x86 plugin host helper.
+            if (machine == 0x14cu) { ++x86Count; continue; }
             if (machine != 0x8664u)
             {
                 Com_Printf(0, (char *)"[plugins] %s: not an x64 DLL (machine 0x%x); skipped\n",
                            files[i], (unsigned)machine);
                 continue;
             }
+#else
+            if (machine != 0x14cu)
+            {
+                Com_Printf(0, (char *)"[plugins] %s: not an x86 DLL (machine 0x%x); skipped\n",
+                           files[i], (unsigned)machine);
+                continue;
+            }
+#endif
         }
         module = LoadLibraryA((LPCSTR__alt1)path);
         if (module == (HMODULE__alt1)0)
@@ -1497,26 +1581,65 @@ extern "C" void RequiemPlugins_EnsureLoaded_NotRetail(void)
     }
 
     s_sessionActive = 1;
-    if (s_pluginCount > 0)
-    {
-        Com_Printf(0, (char *)"[plugins] %d plugin(s) active\n", s_pluginCount);
-    }
-    else
-    {
-        Com_Printf(0, (char *)"[plugins] no plugin loaded from %s\n", dir);
-    }
     Rp_Unlock();
 
-    if (s_pluginCount > 0)
+    int total = s_pluginCount;
+#if RP_X86_BRIDGE
+    // Only start the 32-bit helper when the folder really has x86 DLLs: an x64-only
+    // setup must not pay for, or depend on, another process.
+    if (x86Count > 0)
+        total += RequiemPluginsX86_StartSession_NotRetail(dir);
+#endif
+#if !defined(RP_X86_HELPER)
+    if (total > 0)
+        Com_Printf(0, (char *)"[plugins] %d plugin(s) active\n", total);
+    else
+        Com_Printf(0, (char *)"[plugins] no plugin loaded from %s\n", dir);
+#endif
+    if (total > 0)
     {
         // Plugins load at G_InitGame, after the dvar system is up: deliver the
         // two dvar callbacks now so plugins can register dvars.
         Rp_FireDvarInitCallbacks();
     }
+    return total;
+}
+
+static void Rp_StopSession(void)
+{
+#if RP_X86_BRIDGE
+    RequiemPluginsX86_EndSession_NotRetail();
+#endif
+    if (!s_lockReady) return;
+    Rp_Lock();
+    Rp_StopStartedPluginsUnlocked();
+    Rp_ClearSessionUnlocked();
+    Rp_Unlock();
+}
+
+extern "C" void RequiemPlugins_EndSession_NotRetail(void)
+{
+    Rp_StopSession();
+}
+
+extern "C" void RequiemPlugins_EnsureLoaded_NotRetail(void)
+{
+    if (!RequiemPlugins_HostAllowed_NotRetail())
+    {
+        if (s_sessionActive && s_lockReady)
+            Rp_StopSession();
+        Com_Printf(0, (char *)"[plugins] disabled for this session (matchmaking or dedicated server)\n");
+        return;
+    }
+    if (s_sessionActive) return;
+    Rp_LoadSessionCore(0);
 }
 
 extern "C" void RequiemPlugins_Shutdown_NotRetail(void)
 {
+#if RP_X86_BRIDGE
+    RequiemPluginsX86_EndSession_NotRetail();
+#endif
     if (!s_lockReady || s_shutdownDone) return;
     Rp_Lock();
     if (s_shutdownDone) { Rp_Unlock(); return; }
@@ -1542,11 +1665,17 @@ extern "C" int RequiemPlugins_AnyAvailable_NotRetail(void)
 extern "C" void RequiemPlugins_FrameMain_NotRetail(void)
 {
     Rp_RunScheduler(0);
+#if RP_X86_BRIDGE
+    RequiemPluginsX86_FrameMain_NotRetail();
+#endif
 }
 
 extern "C" void RequiemPlugins_FrameGame_NotRetail(void)
 {
     Rp_RunScheduler(1);
+#if RP_X86_BRIDGE
+    RequiemPluginsX86_FrameGame_NotRetail();
+#endif
 }
 
 extern "C" void RequiemPlugins_OnGameInit_NotRetail(int levelTime, int restart)
@@ -1555,6 +1684,9 @@ extern "C" void RequiemPlugins_OnGameInit_NotRetail(int levelTime, int restart)
     int n = s_cbGameInitCount;
     for (int i = 0; i < n; ++i) if (s_cbGameInit[i]) s_cbGameInit[i](levelTime, restart);
     Rp_Unlock();
+#if RP_X86_BRIDGE
+    RequiemPluginsX86_Event_NotRetail(RPX_EVENT_GAME_INIT, levelTime, restart);
+#endif
 }
 
 extern "C" void RequiemPlugins_OnGameShutdown_NotRetail(int freeScripts)
@@ -1563,6 +1695,9 @@ extern "C" void RequiemPlugins_OnGameShutdown_NotRetail(int freeScripts)
     int n = s_cbGameShutdownCount;
     for (int i = 0; i < n; ++i) if (s_cbGameShutdown[i]) s_cbGameShutdown[i](freeScripts);
     Rp_Unlock();
+#if RP_X86_BRIDGE
+    RequiemPluginsX86_Event_NotRetail(RPX_EVENT_GAME_SHUTDOWN, freeScripts, 0);
+#endif
 }
 
 extern "C" void RequiemPlugins_OnScriptsLoad_NotRetail(void)
@@ -1571,6 +1706,9 @@ extern "C" void RequiemPlugins_OnScriptsLoad_NotRetail(void)
     int n = s_cbScriptsLoadCount;
     for (int i = 0; i < n; ++i) if (s_cbScriptsLoad[i]) s_cbScriptsLoad[i]();
     Rp_Unlock();
+#if RP_X86_BRIDGE
+    RequiemPluginsX86_Event_NotRetail(RPX_EVENT_SCRIPTS_LOAD, 0, 0);
+#endif
 }
 
 extern "C" void RequiemPlugins_OnScriptsExecute_NotRetail(void)
@@ -1579,6 +1717,9 @@ extern "C" void RequiemPlugins_OnScriptsExecute_NotRetail(void)
     int n = s_cbScriptsExecuteCount;
     for (int i = 0; i < n; ++i) if (s_cbScriptsExecute[i]) s_cbScriptsExecute[i]();
     Rp_Unlock();
+#if RP_X86_BRIDGE
+    RequiemPluginsX86_Event_NotRetail(RPX_EVENT_SCRIPTS_EXECUTE, 0, 0);
+#endif
 }
 
 extern "C" void RequiemPlugins_OnPlayerPreConnect_NotRetail(unsigned int clientNum)
@@ -1587,6 +1728,9 @@ extern "C" void RequiemPlugins_OnPlayerPreConnect_NotRetail(unsigned int clientN
     int n = s_cbPlayerPreConnectCount;
     for (int i = 0; i < n; ++i) if (s_cbPlayerPreConnect[i]) s_cbPlayerPreConnect[i](clientNum);
     Rp_Unlock();
+#if RP_X86_BRIDGE
+    RequiemPluginsX86_Event_NotRetail(RPX_EVENT_PLAYER_PRE_CONNECT, (int)clientNum, 0);
+#endif
 }
 
 extern "C" void RequiemPlugins_OnPlayerConnect_NotRetail(unsigned int clientNum)
@@ -1595,6 +1739,9 @@ extern "C" void RequiemPlugins_OnPlayerConnect_NotRetail(unsigned int clientNum)
     int n = s_cbPlayerConnectCount;
     for (int i = 0; i < n; ++i) if (s_cbPlayerConnect[i]) s_cbPlayerConnect[i](clientNum);
     Rp_Unlock();
+#if RP_X86_BRIDGE
+    RequiemPluginsX86_Event_NotRetail(RPX_EVENT_PLAYER_CONNECT, (int)clientNum, 0);
+#endif
 }
 
 extern "C" void RequiemPlugins_OnPlayerDisconnect_NotRetail(unsigned int clientNum)
@@ -1603,6 +1750,9 @@ extern "C" void RequiemPlugins_OnPlayerDisconnect_NotRetail(unsigned int clientN
     int n = s_cbPlayerDisconnectCount;
     for (int i = 0; i < n; ++i) if (s_cbPlayerDisconnect[i]) s_cbPlayerDisconnect[i](clientNum);
     Rp_Unlock();
+#if RP_X86_BRIDGE
+    RequiemPluginsX86_Event_NotRetail(RPX_EVENT_PLAYER_DISCONNECT, (int)clientNum, 0);
+#endif
 }
 
 extern "C" int RequiemPlugins_GetGscFunction_NotRetail(char **pName, int *type, int *minArgs, int *maxArgs, void **fnOut)
@@ -1667,5 +1817,230 @@ extern "C" int RequiemPlugins_ClientCommand_NotRetail(const char *name, int clie
     cb(clientNum);
     return 1;
 }
+
+// ---------------------------------------------------------------------------
+// guest session: a client that joined a private listen host with the same
+// plugin fingerprint runs the same plugin set the host runs, as in solo.
+// ---------------------------------------------------------------------------
+static int s_guestPending;
+static volatile int s_guestActive;
+
+extern "C" void RequiemPlugins_NoteLobbyHostPlug_NotRetail(int sameAsLocal)
+{
+    s_lobbyHostPlug = sameAsLocal ? 1 : 0;
+}
+
+extern "C" int RequiemPlugins_TakeLobbyHostPlug_NotRetail(void)
+{
+    int v = s_lobbyHostPlug;
+    s_lobbyHostPlug = 0;
+    return v;
+}
+
+extern "C" void RequiemPlugins_GuestNoteHost_NotRetail(int hostHasSamePlugins)
+{
+    s_guestPending = hostHasSamePlugins ? 1 : 0;
+}
+
+extern "C" int RequiemPlugins_GuestActive_NotRetail(void)
+{
+    return s_guestActive;
+}
+
+extern "C" void RequiemPlugins_OnGuestScriptsLoad_NotRetail(void)
+{
+    if (s_guestActive) RequiemPlugins_OnScriptsLoad_NotRetail();
+}
+
+extern "C" void RequiemPlugins_OnGuestScriptsExecute_NotRetail(void)
+{
+    if (s_guestActive) RequiemPlugins_OnScriptsExecute_NotRetail();
+}
+
+// state: 0 = menu or disconnected, 1 = connecting or loading, 2 = active guest (in game, not hosting)
+extern "C" void RequiemPlugins_GuestFrame_NotRetail(int state)
+{
+    if (s_guestActive)
+    {
+        if (state == 0)
+        {
+            // Match ended or link dropped: same order as G_ShutdownGame.
+            s_guestActive = 0;
+            RequiemPlugins_OnGameShutdown_NotRetail(0);
+            RequiemPlugins_EndSession_NotRetail();
+            Com_Printf(0, (char *)"[plugins] guest session ended\n");
+            return;
+        }
+        if (state == 2)
+        {
+            // A guest has no server frame: the game-thread scheduler runs here.
+            Rp_RunScheduler(1);
+#if RP_X86_BRIDGE
+            RequiemPluginsX86_FrameGame_NotRetail();
+#endif
+        }
+        return;
+    }
+    if (state == 0)
+    {
+        // s_lobbyHostPlug survives here: a player waiting in the host's lobby (menu, not
+        // connected yet) keeps the rplug comparison until PartyConnect or the match start.
+        s_guestPending = 0;
+        return;
+    }
+    if (!s_guestPending || s_sessionActive) return;
+    if (!RequiemPlugins_HostAllowed_NotRetail())
+    {
+        s_guestPending = 0;
+        return;
+    }
+    s_guestPending = 0;
+    int started = Rp_LoadSessionCore(1);
+    if (started > 0)
+    {
+        s_guestActive = 1;
+        Com_Printf(0, (char *)"[plugins] guest session: %d plugin(s) active with the host's plugin set\n", started);
+        RequiemPlugins_OnGameInit_NotRetail(0, 0);
+    }
+    else
+    {
+        Com_Printf(0, (char *)"[plugins] guest session: no plugin started for the host's plugin set\n");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// registration entry points for the x86 plugin host bridge
+// ---------------------------------------------------------------------------
+extern "C" int RequiemPlugins_BridgeAddGscFunction_NotRetail(const char *name, void *fn)
+{
+    if (!name || name[0] == 0 || !fn) return 0;
+    Rp_Lock();
+    for (int i = 0; i < s_gscFunctionCount; ++i)
+    {
+        if (Rp_EqualsCI(s_gscFunctions[i].name, name)) { Rp_Unlock(); return 0; }
+    }
+    if (s_gscFunctionCount >= RP_MAX_GSC_FUNCTIONS ||
+        !Rp_Copy(s_gscFunctions[s_gscFunctionCount].name, RP_GSC_NAME_LEN, name))
+    {
+        Rp_Unlock();
+        Com_PrintWarning(0, (char *)"[plugins] x86: cannot register GSC function '%s' (table full or name too long)\n", name);
+        return 0;
+    }
+    s_gscFunctions[s_gscFunctionCount].fn = fn;
+    ++s_gscFunctionCount;
+    Rp_Unlock();
+    return 1;
+}
+
+extern "C" int RequiemPlugins_BridgeAddGscMethod_NotRetail(const char *name, void *fn)
+{
+    if (!name || name[0] == 0 || !fn) return 0;
+    Rp_Lock();
+    for (int i = 0; i < s_gscMethodCount; ++i)
+    {
+        if (Rp_EqualsCI(s_gscMethods[i].name, name)) { Rp_Unlock(); return 0; }
+    }
+    if (s_gscMethodCount >= RP_MAX_GSC_METHODS ||
+        !Rp_Copy(s_gscMethods[s_gscMethodCount].name, RP_GSC_NAME_LEN, name))
+    {
+        Rp_Unlock();
+        Com_PrintWarning(0, (char *)"[plugins] x86: cannot register GSC method '%s' (table full or name too long)\n", name);
+        return 0;
+    }
+    s_gscMethods[s_gscMethodCount].fn = fn;
+    ++s_gscMethodCount;
+    Rp_Unlock();
+    return 1;
+}
+
+extern "C" int RequiemPlugins_BridgeAddClientCommand_NotRetail(const char *name, void *fn)
+{
+    if (!name || name[0] == 0 || !fn) return 0;
+    Rp_Lock();
+    for (int i = 0; i < s_clientCommandCount; ++i)
+    {
+        if (Rp_EqualsCI(s_clientCommands[i].name, name)) { Rp_Unlock(); return 0; }
+    }
+    if (s_clientCommandCount >= RP_MAX_CLIENT_COMMANDS ||
+        !Rp_Copy(s_clientCommands[s_clientCommandCount].name, RP_GSC_NAME_LEN, name))
+    {
+        Rp_Unlock();
+        Com_PrintWarning(0, (char *)"[plugins] x86: cannot register client command '%s' (table full or name too long)\n", name);
+        return 0;
+    }
+    s_clientCommands[s_clientCommandCount].callback = (rif::client_command::function_callback)fn;
+    ++s_clientCommandCount;
+    Rp_Unlock();
+    return 1;
+}
+
+#if defined(RP_X86_HELPER)
+// ---------------------------------------------------------------------------
+// entry points called by the helper main loop (rqm_plugin_host_x86.exe)
+// ---------------------------------------------------------------------------
+extern "C" int RpX86H_LoadSession(void)
+{
+    return Rp_LoadSessionCore(0);
+}
+
+extern "C" void RpX86H_Tick(int thread)
+{
+    Rp_RunScheduler(thread == 1 ? 1 : 0);
+}
+
+extern "C" void RpX86H_Event(int evt, int a, int b)
+{
+    switch (evt)
+    {
+    case RPX_EVENT_GAME_INIT: RequiemPlugins_OnGameInit_NotRetail(a, b); break;
+    case RPX_EVENT_GAME_SHUTDOWN: RequiemPlugins_OnGameShutdown_NotRetail(a); break;
+    case RPX_EVENT_SCRIPTS_LOAD: RequiemPlugins_OnScriptsLoad_NotRetail(); break;
+    case RPX_EVENT_SCRIPTS_EXECUTE: RequiemPlugins_OnScriptsExecute_NotRetail(); break;
+    case RPX_EVENT_PLAYER_PRE_CONNECT: RequiemPlugins_OnPlayerPreConnect_NotRetail((unsigned int)a); break;
+    case RPX_EVENT_PLAYER_CONNECT: RequiemPlugins_OnPlayerConnect_NotRetail((unsigned int)a); break;
+    case RPX_EVENT_PLAYER_DISCONNECT: RequiemPlugins_OnPlayerDisconnect_NotRetail((unsigned int)a); break;
+    default: break;
+    }
+}
+
+extern "C" void RpX86H_Invoke(int kind, int idx, int arg)
+{
+    if (idx < 0 || !s_lockReady) return;
+    Rp_Lock();
+    if (kind == RPX_INVOKE_FN && idx < s_gscFunctionCount)
+    {
+        rif::gsc::function_callback cb = 0;
+        memcpy(&cb, &s_gscFunctions[idx].fn, sizeof(cb));
+        Rp_Unlock();
+        if (cb) cb();
+        return;
+    }
+    if (kind == RPX_INVOKE_METHOD && idx < s_gscMethodCount)
+    {
+        rif::gsc::method_callback cb = 0;
+        memcpy(&cb, &s_gscMethods[idx].fn, sizeof(cb));
+        rsdk::types::entref ent;
+        ent.entnum = (unsigned short)((unsigned int)arg & 0xffffu);
+        ent.classnum = (unsigned short)(((unsigned int)arg >> 16) & 0xffffu);
+        Rp_Unlock();
+        if (cb) cb(ent);
+        return;
+    }
+    if (kind == RPX_INVOKE_CMD && idx < s_clientCommandCount)
+    {
+        rif::client_command::function_callback cb = s_clientCommands[idx].callback;
+        Rp_Unlock();
+        if (cb) cb(arg);
+        return;
+    }
+    Rp_Unlock();
+}
+
+extern "C" void RpX86H_Shutdown(void)
+{
+    RequiemPlugins_EndSession_NotRetail();
+    RequiemPlugins_Shutdown_NotRetail();
+}
+#endif // RP_X86_HELPER
 
 #endif // REQUIEM_PLUGINS_ENABLED
